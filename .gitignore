@@ -78,6 +78,8 @@ __pycache__/
 !/docs/update_worker.ps1
 !/docs/sign_release.ps1
 !/docs/test_updater.py
+!/docs/release_notice.txt
+!/docs/test_update_notice.py
 /轨道执行器/_rc_probe*.txt
 /轨道执行器/RCa*
 /轨道执行器/秒杀日志.txt

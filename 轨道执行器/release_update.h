@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <filesystem>
+#include <fstream>
 #include <objbase.h>
 #include "../release_version.h"
 
@@ -11,6 +12,13 @@ namespace fs = std::filesystem;
 static HANDLE worker = nullptr;
 static fs::path scratch;
 static ULONGLONG nextCheck = 0;
+
+static fs::path InstallRoot()
+{
+  wchar_t exe[MAX_PATH] = {};
+  const DWORD len = GetModuleFileNameW(nullptr, exe, _countof(exe));
+  return len && len < _countof(exe) ? fs::path(exe).parent_path() : fs::path();
+}
 
 static bool WriteMarker(const fs::path &path, const char *value)
 {
@@ -29,14 +37,13 @@ static bool WriteMarker(const fs::path &path, const char *value)
 
 static bool StartWorker()
 {
-  wchar_t exe[MAX_PATH] = {}, temp[MAX_PATH] = {}, system[MAX_PATH] = {};
-  const DWORD exeLen = GetModuleFileNameW(nullptr, exe, _countof(exe));
+  wchar_t temp[MAX_PATH] = {}, system[MAX_PATH] = {};
+  const fs::path root = InstallRoot();
   const DWORD tempLen = GetTempPathW(_countof(temp), temp);
   const UINT systemLen = GetSystemDirectoryW(system, _countof(system));
-  if (!exeLen || exeLen >= _countof(exe) || !tempLen || tempLen >= _countof(temp)
+  if (root.empty() || !tempLen || tempLen >= _countof(temp)
     || !systemLen || systemLen >= _countof(system))
     return false;
-  const fs::path root = fs::path(exe).parent_path();
   const fs::path updater = root / L"updater";
   if (GetFileAttributesW((updater / L"update_worker.ps1").c_str()) == INVALID_FILE_ATTRIBUTES)
     return false;
@@ -115,5 +122,39 @@ static bool Poll(bool enabled, bool idle)
   if (GetTickCount64() >= nextCheck && !StartWorker())
     nextCheck = GetTickCount64() + 30 * 60 * 1000;
   return false;
+}
+
+// 读取随包公告，用安装目录内的版本标记沿用原版只显示一次的行为。
+static bool ShowNoticeOnce(HWND owner)
+{
+  const fs::path root = InstallRoot();
+  if (root.empty())
+    return false;
+  std::ifstream file(root / L"release-notice.txt", std::ios::binary);
+  if (!file)
+    return false;
+
+  const fs::path history = root / L"用户参数" / L"更新公告";
+  const fs::path seen = history / (FVM_RELEASE_VERSION ".seen");
+  if (GetFileAttributesW(seen.c_str()) != INVALID_FILE_ATTRIBUTES)
+    return true;
+
+  std::string bytes(16 * 1024 + 1, '\0');
+  file.read(bytes.data(), bytes.size());
+  const int size = static_cast<int>(file.gcount());
+  if (file.bad() || size <= 0 || size > 16 * 1024)
+    return true;
+  const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), size, nullptr, 0);
+  if (!count)
+    return true;
+  std::wstring text(count, L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), size, text.data(), count) != count)
+    return true;
+
+  std::error_code error;
+  fs::create_directories(history, error);
+  if (!error && WriteMarker(seen, FVM_RELEASE_VERSION))
+    MessageBoxW(owner, text.c_str(), L"更新公告", MB_OK | MB_ICONINFORMATION);
+  return true;
 }
 }

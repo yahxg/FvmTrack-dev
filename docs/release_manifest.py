@@ -36,6 +36,7 @@ def required_assets(read):
     yield "1/1-主程序.txt"
     yield "Miniz-LICENSE.txt"
     yield "release-version.txt"
+    yield "release-notice.txt"
     yield "track-defaults.json"
     yield "updater/update_worker.ps1"
     yield "updater/update-public-key.xml"

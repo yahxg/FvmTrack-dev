@@ -92,7 +92,7 @@ bool CanUpgrade(std::wstring_view path, bool directory)
   for (auto program : programs)
     if (Equals(path, program))
       return true;
-  return Equals(path, L"release-version.txt") || Equals(path, L"track-defaults.json")
+  return Equals(path, L"release-version.txt") || Equals(path, L"release-notice.txt") || Equals(path, L"track-defaults.json")
     || Equals(path, L"updater") || Equals(path, L"updater\\update_worker.ps1")
     || Equals(path, L"updater\\update-public-key.xml")
     || Equals(path, L"使用说明.txt") || Equals(path, L"Miniz-LICENSE.txt") || Equals(path, L"qqbot\\main.py")

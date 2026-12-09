@@ -157,6 +157,8 @@ def assemble_release(staging):
     ensure_screenshot_folders()
     write_default_files()
     (staging / 'release-version.txt').write_text(VERSION + '\n', encoding='ascii')
+    notice = Path(ROOT, 'docs', 'release_notice.txt').read_text(encoding='utf-8-sig').strip()
+    (staging / 'release-notice.txt').write_text(f'轨道修改版 v{VERSION}\n\n{notice}\n', encoding='utf-8')
     defaults = {
         p.relative_to(staging).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for folder in ('预制轨道', '预制列表')
@@ -185,6 +187,7 @@ README = (
     '  更新包使用原生 Windows 引导器，直接解压内嵌 ZIP。/quiet 静默失败会写入 安装错误.log。\r\n'
     '  执行器检查 GitHub 的签名版本清单，任务空闲后下载并应用更新。--no-update 可关闭自动更新。\r\n'
     '  本机 dist 内按版本命名的目录在自动升级后改为新版本号，失败时恢复原目录。\r\n'
+    '  执行器完成启动后显示本版更新公告，每个安装目录、每个版本显示一次。\r\n'
     '轨道修改版 v0.1 x64（改造版：仅高级任务 + 多标签 + 总控台）\r\n'
     '\r\n'
     '【布局】五个 exe 都在这一个目录里，共用同一份公共配置。\r\n'

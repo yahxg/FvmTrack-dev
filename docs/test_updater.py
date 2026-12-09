@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 
+from test_update_notice import confirm_notice, notice_dialog
+
 
 ACTUATOR = '轨道执行器.exe'
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +43,7 @@ def fixture(parent, package):
     subprocess.run([str(installer), '/quiet'], cwd=root, check=True, timeout=45, creationflags=HIDDEN)
     installer.unlink()
     (root / 'release-version.txt').write_text('0.11.0\n', encoding='ascii')
+    (root / 'release-notice.txt').unlink()
     personal = root / '用户参数' / 'update-user-test.txt'
     personal.write_bytes(b'personal settings')
     track = next((root / '预制轨道').rglob('*.txt'))
@@ -70,6 +73,15 @@ def stop_fixture_processes(test_root):
     )
     subprocess.run([str(PS), '-NoProfile', '-NonInteractive', '-Command', command],
                    env=env, check=True, timeout=15, creationflags=HIDDEN)
+
+
+def updated_process(folder):
+    env = dict(os.environ, FVM_TEST_MATCH_EXE=str(folder / ACTUATOR))
+    command = (r"Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+               r"$_.Path -eq $env:FVM_TEST_MATCH_EXE } | Select-Object -ExpandProperty Id")
+    out = subprocess.check_output([str(PS), '-NoProfile', '-NonInteractive', '-Command', command],
+                                  env=env, timeout=10, creationflags=HIDDEN).strip()
+    return int(out) if out else 0
 
 
 def main(release):
@@ -116,9 +128,14 @@ def main(release):
                     assert child.wait(timeout=10) == 0 and not root.exists()
                     assert (target / 'release-version.txt').read_text(encoding='ascii').strip() == version
                     assert all((target / p).read_bytes() == value for p, value in preserved.items())
+                    pid = updated_process(target)
+                    assert pid
+                    wait_for(lambda: notice_dialog(pid), '升级成功后弹出公告')
+                    assert (target / '用户参数' / '更新公告' / f'{version}.seen').is_file()
+                    confirm_notice(notice_dialog(pid))
                 finally:
                     stop_child(child)
-                print('本机 HTTP 自动升级、目录换名、启动和数据保留通过', flush=True)
+                print('本机 HTTP 自动升级、目录换名、启动公告和数据保留通过', flush=True)
 
                 # 保留同名窗口，令下一次升级的新程序无法正常完成启动，检验恢复逻辑。
                 old, old_data = fixture(folder / 'rollback', package)

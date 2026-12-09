@@ -52030,11 +52030,21 @@ void EditAdvance()
         否则 UI 线程忙的时候脉冲节奏会被打乱。*/
       CheckDashboardTimer(); // 【P41】定时启动
       ProcessCheckedStarts();
-      if (isLoadAndUpdateFinished && release_update::Poll(!g_noUpdate,
-        !IsAnyTaskRunning() && !IsAnyHallHidden() && checkedStartQueue.empty()))
+      if (isLoadAndUpdateFinished)
       {
-        ExitActuator();
-        return;
+        if (release_update::Poll(!g_noUpdate,
+          !IsAnyTaskRunning() && !IsAnyHallHidden() && checkedStartQueue.empty()))
+        {
+          ExitActuator();
+          return;
+        }
+        static bool checkedNotice = false;
+        if (!checkedNotice)
+        {
+          checkedNotice = true;
+          if (!release_update::ShowNoticeOnce(hWndActuator))
+            PopUpdateNotice();
+        }
       }
       // 【P3】总控台每秒整帧刷新一次，保证实例状态是活的
       if (g_isDashboard && GetTickCount() - g_dashboardTick >= 1000)
@@ -55298,7 +55308,6 @@ int main(int argc, char *argv[])
     ExitProcess(0);
   }
 
-  PopUpdateNotice(); // 弹出更新公告
   hWndActuator = InitGraphDPI(); // 启动GUI窗口
   if (reviewAccountParameters)
     PopMessage(hWndActuator, "部分账号参数需要核对，详见账号参数迁移.log。");
