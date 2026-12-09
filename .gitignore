@@ -42,6 +42,7 @@ __pycache__/
 .env.*
 *.pem
 *.key
+*.dpapi
 /qqbot/*
 !/qqbot/main.py
 !/qqbot/start.bat
@@ -73,6 +74,10 @@ __pycache__/
 !/docs/package.py
 !/docs/release_manifest.py
 !/docs/test_installer.py
+!/docs/update-public-key.xml
+!/docs/update_worker.ps1
+!/docs/sign_release.ps1
+!/docs/test_updater.py
 /轨道执行器/_rc_probe*.txt
 /轨道执行器/RCa*
 /轨道执行器/秒杀日志.txt

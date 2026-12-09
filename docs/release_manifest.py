@@ -35,6 +35,10 @@ def required_assets(read):
     yield "附加程序/工具/junka_pay.exe"
     yield "1/1-主程序.txt"
     yield "Miniz-LICENSE.txt"
+    yield "release-version.txt"
+    yield "track-defaults.json"
+    yield "updater/update_worker.ps1"
+    yield "updater/update-public-key.xml"
     yield "预制列表/打卡.txt"
     for name in ("main.py", "config.json", "start.bat", "使用说明.txt"):
         yield "qqbot/" + name

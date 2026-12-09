@@ -10,7 +10,9 @@ import tempfile
 import zipfile
 
 
-PACKAGE = Path(__file__).resolve().parents[1] / "dist" / "轨道修改版-v0.2-更新包.exe"
+from package import INSTALLER
+
+PACKAGE = Path(__file__).resolve().parents[1] / "dist" / INSTALLER
 RUN_LOG = "安装错误.log"
 
 

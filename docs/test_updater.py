@@ -1,0 +1,145 @@
+"""本机验证带签名的 HTTP 分发、目录换名和启动失败回退。"""
+
+import functools
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+ACTUATOR = '轨道执行器.exe'
+ROOT = Path(__file__).resolve().parents[1]
+PS = Path(os.environ['SystemRoot']) / r'System32\WindowsPowerShell\v1.0\powershell.exe'
+HIDDEN = subprocess.CREATE_NO_WINDOW
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+def wait_for(condition, description, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f'超时，未观察到：{description}')
+
+
+def fixture(parent, package):
+    root = parent / 'dist' / '轨道修改版-v0.11.0'
+    root.mkdir(parents=True)
+    installer = root / 'fixture-installer.exe'
+    shutil.copyfile(package, installer)
+    subprocess.run([str(installer), '/quiet'], cwd=root, check=True, timeout=45, creationflags=HIDDEN)
+    installer.unlink()
+    (root / 'release-version.txt').write_text('0.11.0\n', encoding='ascii')
+    personal = root / '用户参数' / 'update-user-test.txt'
+    personal.write_bytes(b'personal settings')
+    track = next((root / '预制轨道').rglob('*.txt'))
+    track.write_bytes(track.read_bytes() + b'\r\n# local edit\r\n')
+    return root, {p.relative_to(root): p.read_bytes() for p in (personal, track)}
+
+
+def start(folder, env):
+    return subprocess.Popen([str(folder / ACTUATOR)], cwd=folder, env=env)
+
+
+def stop_child(child):
+    if child.poll() is None:
+        child.terminate()
+        child.wait(timeout=10)
+
+
+def stop_fixture_processes(test_root):
+    prefix = str(test_root.resolve()) + '\\'
+    assert test_root.parent.resolve() == Path(tempfile.gettempdir()).resolve()
+    env = dict(os.environ, FVM_TEST_PROCESS_ROOT=prefix)
+    command = (
+        r"$r=$env:FVM_TEST_PROCESS_ROOT; "
+        r"Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+        r"$_.Path -and $_.Path.StartsWith($r,[StringComparison]::OrdinalIgnoreCase) "
+        r"-and $_.ProcessName -eq '轨道执行器' } | ForEach-Object { $_.Kill(); $_.WaitForExit() }"
+    )
+    subprocess.run([str(PS), '-NoProfile', '-NonInteractive', '-Command', command],
+                   env=env, check=True, timeout=15, creationflags=HIDDEN)
+
+
+def main(release):
+    manifest = json.loads((release / 'update.json').read_text(encoding='utf-8'))
+    version = manifest['version']
+    package = release / manifest['asset']
+    signature = (release / 'update.sig').read_bytes()
+    with tempfile.TemporaryDirectory(prefix='fvm-updater-test-') as name:
+        folder = Path(name)
+        web = folder / 'web'
+        latest = web / 'releases' / 'latest' / 'download'
+        latest.mkdir(parents=True)
+        shutil.copyfile(release / 'update.json', latest / 'update.json')
+        asset = web / 'releases' / 'download' / f'v{version}' / package.name
+        asset.parent.mkdir(parents=True)
+        shutil.copyfile(package, asset)
+        root, preserved = fixture(folder / 'network', package)
+        target = root.parent / f'轨道修改版-v{version}'
+        runtime = folder / 'runtime'
+        runtime.mkdir()
+        log = runtime / 'FvmTrack' / 'updates.log'
+        env = dict(os.environ, TEMP=str(runtime), TMP=str(runtime), LOCALAPPDATA=str(runtime))
+        handler = functools.partial(QuietHandler, directory=web)
+        with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            env['FVM_UPDATE_TEST_PORT'] = str(server.server_port)
+            try:
+                (latest / 'update.sig').write_bytes(bytes([signature[0] ^ 1]) + signature[1:])
+                child = start(root, env)
+                try:
+                    wait_for(lambda: log.exists() and 'Invalid release signature' in log.read_text(encoding='utf-8-sig'),
+                             '拒绝被篡改的签名')
+                    assert root.is_dir() and not target.exists() and child.poll() is None
+                finally:
+                    stop_child(child)
+                print('非法签名未关闭原程序或改动安装目录', flush=True)
+
+                (latest / 'update.sig').write_bytes(signature)
+                child = start(root, env)
+                try:
+                    wait_for(lambda: target.is_dir() and 'Installed v' in log.read_text(encoding='utf-8-sig'),
+                             '自动下载、升级及新版启动确认', timeout=70)
+                    assert child.wait(timeout=10) == 0 and not root.exists()
+                    assert (target / 'release-version.txt').read_text(encoding='ascii').strip() == version
+                    assert all((target / p).read_bytes() == value for p, value in preserved.items())
+                finally:
+                    stop_child(child)
+                print('本机 HTTP 自动升级、目录换名、启动和数据保留通过', flush=True)
+
+                # 保留同名窗口，令下一次升级的新程序无法正常完成启动，检验恢复逻辑。
+                old, old_data = fixture(folder / 'rollback', package)
+                failed_target = old.parent / target.name
+                scratch = folder / 'rollback-scratch'
+                scratch.mkdir()
+                worker = ROOT / 'docs' / 'update_worker.ps1'
+                result = subprocess.run([str(PS), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                    '-File', str(worker), '-Root', str(old), '-Scratch', str(scratch),
+                    '-LocalRelease', str(release), '-HealthTimeout', '8'],
+                    cwd=folder, env=env, timeout=60, creationflags=HIDDEN)
+                assert result.returncode == 1
+                assert old.is_dir() and not failed_target.exists()
+                assert (old / 'release-version.txt').read_text(encoding='ascii').strip() == '0.11.0'
+                assert all((old / p).read_bytes() == value for p, value in old_data.items())
+                assert 'Restored previous installation' in log.read_text(encoding='utf-8-sig')
+                print('新版启动失败后恢复原目录和用户文件', flush=True)
+            finally:
+                server.shutdown()
+                stop_fixture_processes(folder)
+
+
+if __name__ == '__main__':
+    main(Path(sys.argv[1]).resolve())

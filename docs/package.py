@@ -5,10 +5,12 @@ r"""打包 Release 产物为 ZIP 和自解压更新包。
 想给某个标签单独配，就在同级建 1\ 2\ ... 16\ 目录，导入即可（独立优先于公共）。
 
 用法：python docs/package.py [--zip-only | --installer-only] [--no-build]
-产物：dist/轨道修改版-v0.2-x64.zip 与 dist/轨道修改版-v0.2-更新包.exe
+产物：dist/FvmTrack-v<版本>-x64.zip 与 dist/FvmTrack-v<版本>-update.exe
 """
 import os
 import json
+import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +25,10 @@ else:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, 'dist')
-NAME = '轨道修改版-v0.2-x64'
+VERSION = re.search(r'(?m)^#define FVM_RELEASE_VERSION "([0-9]+\.[0-9]+\.[0-9]+)"',
+                    Path(ROOT, 'release_version.h').read_text(encoding='utf-8-sig')).group(1)
+NAME = f'FvmTrack-v{VERSION}-x64'
+INSTALLER = f'FvmTrack-v{VERSION}-update.exe'
 OUT = os.path.join(DIST, NAME)
 
 
@@ -151,6 +156,18 @@ def assemble_release(staging):
         (staging / '用户参数' / folder).mkdir(parents=True, exist_ok=True)
     ensure_screenshot_folders()
     write_default_files()
+    (staging / 'release-version.txt').write_text(VERSION + '\n', encoding='ascii')
+    defaults = {
+        p.relative_to(staging).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for folder in ('预制轨道', '预制列表')
+        for p in sorted((staging / folder).rglob('*')) if p.is_file()
+    }
+    (staging / 'track-defaults.json').write_text(
+        json.dumps(defaults, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    updater = staging / 'updater'
+    updater.mkdir()
+    for file in ('update_worker.ps1', 'update-public-key.xml'):
+        shutil.copyfile(Path(ROOT, 'docs', file), updater / file)
     (staging / '使用说明.txt').write_bytes(README.encode('utf-8-sig'))
     shutil.copyfile(Path(ROOT, 'third_party', 'miniz', 'LICENSE'), staging / 'Miniz-LICENSE.txt')
 
@@ -158,7 +175,7 @@ def assemble_release(staging):
 README = (
 
     '【安装 / 更新】\r\n'
-    '  安装包 = 轨道修改版-v0.2-更新包.exe，放进目标文件夹双击即可：\r\n'
+    f'  安装包 = {INSTALLER}，放进目标文件夹双击即可：\r\n'
     '    · 空文件夹        -> 整体展开（全新安装）\r\n'
     '    · 已有轨道文件夹  -> 更新程序及公共资源，保留现有标签、用户数据、打卡列表和 QQ 配置。\r\n'
     '  自定卡槽先按 9 到 1 识别该标签自己的截图，整组未匹配再识别公共截图。\r\n'
@@ -166,6 +183,8 @@ README = (
     '  自动带卡使用当前任务的候选图和卡名。已修复有图却提示缺少截图、候选编号错位带错卡的问题。\r\n'
     '  覆盖升级前请先关闭目标目录中的轨道程序。\r\n'
     '  更新包使用原生 Windows 引导器，直接解压内嵌 ZIP。/quiet 静默失败会写入 安装错误.log。\r\n'
+    '  执行器检查 GitHub 的签名版本清单，任务空闲后下载并应用更新。--no-update 可关闭自动更新。\r\n'
+    '  本机 dist 内按版本命名的目录在自动升级后改为新版本号，失败时恢复原目录。\r\n'
     '轨道修改版 v0.1 x64（改造版：仅高级任务 + 多标签 + 总控台）\r\n'
     '\r\n'
     '【布局】五个 exe 都在这一个目录里，共用同一份公共配置。\r\n'
@@ -466,7 +485,7 @@ def main():
             os.replace(alias, dist / alias.name)
             os.replace(archive, dist / archive.name)
         if not zip_only:
-            target = dist / '轨道修改版-v0.2-更新包.exe'
+            target = dist / INSTALLER
             os.replace(installer, target)
             print(f'发布完成：{target}')
 

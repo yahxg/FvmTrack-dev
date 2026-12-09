@@ -16,6 +16,7 @@
 #include "junka_config.h" // 【P139r】骏卡配置窗也改成公共模块
 #include <winhttp.h> // 【P174】QQ 机器人：WinHTTP 上报状态、拉取指令
 #pragma comment(lib, "winhttp.lib") // 【P174】QQ 机器人
+#include "release_update.h"
 
 const char versionString[] = "轨道修改版%s by -云涛晓雾- 所属文件夹：%s";
 char actuatorFolderName[maxPath]; // 执行器所在文件夹名称
@@ -52029,6 +52030,12 @@ void EditAdvance()
         否则 UI 线程忙的时候脉冲节奏会被打乱。*/
       CheckDashboardTimer(); // 【P41】定时启动
       ProcessCheckedStarts();
+      if (isLoadAndUpdateFinished && release_update::Poll(!g_noUpdate,
+        !IsAnyTaskRunning() && !IsAnyHallHidden() && checkedStartQueue.empty()))
+      {
+        ExitActuator();
+        return;
+      }
       // 【P3】总控台每秒整帧刷新一次，保证实例状态是活的
       if (g_isDashboard && GetTickCount() - g_dashboardTick >= 1000)
       {
@@ -54054,7 +54061,7 @@ int main(int argc, char *argv[])
   InitMonitorSetting(); // 初始化监视器
 
   char wndTitle[100]; // 窗口标题
-  sprintf_s(wndTitle, versionString, appVersion, actuatorFolderName); // 设置窗口标题
+  sprintf_s(wndTitle, versionString, "v" FVM_RELEASE_VERSION, actuatorFolderName); // 设置窗口标题
   /*【P2】标题追加实例编号：CheckMultipleRunning 靠标题 FindWindow 定位同实例窗口，
     所以后缀必须在调用前拼好*/
   if (g_instanceId > 0)
