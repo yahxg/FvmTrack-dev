@@ -12,6 +12,8 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <sstream>
 #include <utility>
 #include <set>
 #include <string>
@@ -446,6 +448,8 @@ int InstallFiles(const fs::path &root, Staging &staging, std::vector<Entry> &ent
   return installed;
 }
 
+#include "custom_slot_migration.h"
+
 std::wstring Install(const fs::path &package)
 {
   const fs::path root = package.parent_path();
@@ -473,8 +477,9 @@ std::wstring Install(const fs::path &package)
   EnsureDirectories(staging.path, L"previous");
   ExtractFiles(archive, staging.path / L"payload", entries);
   const int files = InstallFiles(root, staging, entries);
+  const auto migration = full ? std::wstring{} : MigrateLegacySlots(root, staging.path);
   return (full ? L"全新安装完成" : L"覆盖升级完成，已保留用户配置")
-    + L"\n\n写入 "s + std::to_wstring(files) + L" 个文件到\n" + root.native();
+    + L"\n\n写入 "s + std::to_wstring(files) + L" 个文件到\n" + root.native() + migration;
 }
 
 bool Quiet()

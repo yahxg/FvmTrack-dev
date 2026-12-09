@@ -62,11 +62,13 @@ __pycache__/
 !/docs/高级列表使用说明.md
 !/docs/工具手册.md
 !/docs/功能与修复总览.md
+!/docs/项目与已完成工作总览.md
 !/docs/轨道执行器-窗口绑定与模拟点击说明.md
 !/docs/轨道执行器-事件-清包-兑换背包.md
 !/docs/QQ机器人-状态与远程控制方案.md
 !/docs/_cap.py
 !/docs/installer_stub.cpp
+!/docs/custom_slot_migration.h
 !/docs/installer_stub.vcxproj
 !/docs/make_installer.py
 !/docs/migrate.py

@@ -3044,15 +3044,6 @@ int LoadTrackFrom(int account, const char *path, char(&info)[1000], bool checkAl
 
   if (strstr(s, "轨道版本号=") == s) //有版本号则再读一行
   {
-    //检查版本号
-    char currentVerStr[100] = {};
-    char trackVerStr[100] = {};
-    sscanf_s(version + 1, "%s", currentVerStr, sizeof(currentVerStr));
-    sscanf_s(s + 12, "%s", trackVerStr, sizeof(trackVerStr));
-    int currentVer = GetIntegerVersion(currentVerStr);//当前版本号
-    int trackVer = GetIntegerVersion(trackVerStr);//轨道文件版本号
-    if (currentVer < trackVer)
-      return WriteInfo(info, f, path, line, s, "轨道编辑器版本过低", "更新到最新版本。");
     fgets(f, s);//读取第2行：人物1位置
     line++;
   }
@@ -8799,6 +8790,11 @@ void RemakeAllTrack()
 }
 int main(int argc, char *argv[])
 {
+  if (argc == 3 && strcmp(argv[1], "--track-version-test") == 0)
+  {
+    char info[1000] = {};
+    return LoadTrackFrom(0, argv[2], info, true) == 0 ? 0 : 1;
+  }
   DPI = SetDPIAware();//设置DPI感知并获取DPI
   //ClaimAdministratorPower();//请求管理员权限
 

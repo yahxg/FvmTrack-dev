@@ -46,6 +46,11 @@ def fixture(parent, package):
     (root / 'release-notice.txt').unlink()
     personal = root / '用户参数' / 'update-user-test.txt'
     personal.write_bytes(b'personal settings')
+    legacy = root / '用户参数' / '自定卡槽'
+    image = root / '附加程序' / '图片' / '卡槽' / '木塞子.png'
+    shutil.copyfile(image, legacy / '旧图_5.png')
+    (legacy / '归属.txt').write_bytes('旧图\t1,2\n'.encode('gbk'))
+    (root / '2' / '用户参数').mkdir(parents=True)
     track = next((root / '预制轨道').rglob('*.txt'))
     track.write_bytes(track.read_bytes() + b'\r\n# local edit\r\n')
     return root, {p.relative_to(root): p.read_bytes() for p in (personal, track)}
@@ -128,6 +133,11 @@ def main(release):
                     assert child.wait(timeout=10) == 0 and not root.exists()
                     assert (target / 'release-version.txt').read_text(encoding='ascii').strip() == version
                     assert all((target / p).read_bytes() == value for p, value in preserved.items())
+                    legacy = Path('用户参数/自定卡槽/旧图_5.png')
+                    source = (target / '附加程序/图片/卡槽/木塞子.png').read_bytes()
+                    assert not (target / legacy).exists()
+                    assert all((target / label / legacy).read_bytes() == source for label in ('1', '2'))
+                    assert (target / '.custom-slots-legacy' / '旧图_5.png').read_bytes() == source
                     pid = updated_process(target)
                     assert pid
                     wait_for(lambda: notice_dialog(pid), '升级成功后弹出公告')
@@ -135,7 +145,7 @@ def main(release):
                     confirm_notice(notice_dialog(pid))
                 finally:
                     stop_child(child)
-                print('本机 HTTP 自动升级、目录换名、启动公告和数据保留通过', flush=True)
+                print('本机 HTTP 自动升级、目录换名、图库迁移、启动公告和数据保留通过', flush=True)
 
                 # 保留同名窗口，令下一次升级的新程序无法正常完成启动，检验恢复逻辑。
                 old, old_data = fixture(folder / 'rollback', package)
@@ -151,6 +161,8 @@ def main(release):
                 assert old.is_dir() and not failed_target.exists()
                 assert (old / 'release-version.txt').read_text(encoding='ascii').strip() == '0.11.0'
                 assert all((old / p).read_bytes() == value for p, value in old_data.items())
+                assert (old / '用户参数/自定卡槽/归属.txt').is_file()
+                assert (old / '用户参数/自定卡槽/旧图_5.png').is_file()
                 assert 'Restored previous installation' in log.read_text(encoding='utf-8-sig')
                 print('新版启动失败后恢复原目录和用户文件', flush=True)
             finally:

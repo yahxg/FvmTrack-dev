@@ -802,20 +802,249 @@ static void ApplyCustomScope(int picked)
   LoadCustom();
 }
 
-static bool EnsureCustomFolder()
+struct CustomSlotScope
 {
-  if (FileExist(customFolder))
-    return true;
+  char names[maxTagNum][64] = {};
+  char folders[maxBelongCheck][maxPath] = {};
+  bool originals[maxBelongCheck] = {};
+  int labels = 0;
+  int current = 0;
+};
+
+static void GetCustomSlotPath(char (&path)[maxPath], const char *folder, const char *filename)
+{
+  sprintf_s(path, "%s\\%s", folder, filename);
+}
+
+static bool SameCustomSlotFile(const char *left, const char *right)
+{
+  FILE *first = nullptr, *second = nullptr;
+  if (fopen_s(&first, left, "rb") != 0)
+    return false;
+  if (fopen_s(&second, right, "rb") != 0)
+  {
+    fclose(first);
+    return false;
+  }
+  bool same = false;
+  char firstPart[4096], secondPart[4096];
+  for (;;)
+  {
+    const size_t leftSize = fread(firstPart, 1, sizeof(firstPart), first);
+    const size_t rightSize = fread(secondPart, 1, sizeof(secondPart), second);
+    if (ferror(first) || ferror(second) || leftSize != rightSize
+      || memcmp(firstPart, secondPart, leftSize) != 0)
+      break;
+    if (leftSize == 0)
+    {
+      same = true;
+      break;
+    }
+  }
+  fclose(first);
+  fclose(second);
+  return same;
+}
+
+static void InitCustomSlotChecks(HWND hDlg, const CustomSlotScope &scope)
+{
+  for (int i = 1; i <= scope.labels; i++)
+  {
+    const int column = (i - 1) % 2, row = (i - 1) / 2;
+    RECT rc = {10 + column * 78, 96 + row * 10, 86 + column * 78, 105 + row * 10};
+    MapDialogRect(hDlg, &rc);
+    HWND check = CreateWindowExA(0, "BUTTON", scope.names[i - 1],
+      WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
+      rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+      hDlg, (HMENU)(INT_PTR)(idBelongBase + i), GetModuleHandleA(nullptr), nullptr);
+    if (check)
+    {
+      SendMessage(check, WM_SETFONT, SendMessage(hDlg, WM_GETFONT, 0, 0), TRUE);
+      if (customInfo.code == -1 ? scope.current == i : scope.originals[i])
+        Button_SetCheck(check, BST_CHECKED);
+    }
+  }
+}
+
+static bool EnsureCustomSlotFolder(const char *folder)
+{
   char parent[maxPath] = {};
-  strcpy_s(parent, customFolder);
-  char *slash = strrchr(parent, '\\');
-  if (slash)
+  strcpy_s(parent, folder);
+  if (char *slash = strrchr(parent, '\\'))
   {
     *slash = 0;
-    if (!FileExist(parent) && !CreateDirectoryA(parent, nullptr))
+    char *rootEnd = strrchr(parent, '\\');
+    if (!rootEnd)
+      return false;
+    *rootEnd = 0;
+    const DWORD labelAttr = GetFileAttributesA(parent);
+    if (labelAttr == INVALID_FILE_ATTRIBUTES || !(labelAttr & FILE_ATTRIBUTE_DIRECTORY))
+      return false;
+    *rootEnd = '\\';
+    if (!CreateDirectoryA(parent, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
       return false;
   }
-  return CreateDirectoryA(customFolder, nullptr) != FALSE;
+  return CreateDirectoryA(folder, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+struct CustomSlotFileChange
+{
+  char target[maxPath] = {};
+  char backup[maxPath] = {};
+  bool create = false;
+  bool removeOld = false;
+  bool added = false;
+};
+
+static bool SaveCustomSlotOwners(HWND hDlg, const CustomSlotScope &scope, const char *filename)
+{
+  bool chosen[maxBelongCheck] = {};
+  bool publicSlot = true;
+  for (int i = 1; i <= scope.labels; i++)
+  {
+    HWND check = GetDlgItem(hDlg, idBelongBase + i);
+    if (!check)
+    {
+      PopMessage(hDlg, "无法读取完整的归属选项，截图尚未修改。");
+      return false;
+    }
+    chosen[i] = Button_GetCheck(check) == BST_CHECKED;
+    publicSlot &= !chosen[i];
+  }
+  chosen[0] = publicSlot;
+
+  const bool renameSlot = customInfo.code != -1;
+  char source[maxPath] = {};
+  if (renameSlot)
+  {
+    GetCustomSlotPath(source, scope.folders[scope.current], customInfo.oldFilename);
+    if (!FileExist(source))
+    {
+      PopMessage(hDlg, "原截图已不存在，请关闭窗口后刷新重试。");
+      return false;
+    }
+  }
+
+  CustomSlotFileChange changes[maxBelongCheck] = {};
+  for (int i = 0; i <= scope.labels; i++)
+  {
+    auto &change = changes[i];
+    const bool keepSource = chosen[i] && scope.originals[i] && _stricmp(customInfo.oldFilename, filename) == 0;
+    change.removeOld = scope.originals[i] && !keepSource;
+    if (!chosen[i] || keepSource)
+      continue;
+    GetCustomSlotPath(change.target, scope.folders[i], filename);
+    const DWORD attributes = GetFileAttributesA(change.target);
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+    {
+      const DWORD error = GetLastError();
+      if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+      {
+        change.create = true;
+        continue;
+      }
+      PopMessage(hDlg, "无法检查目标截图，请检查目录权限。");
+      return false;
+    }
+    if (renameSlot && !(attributes & FILE_ATTRIBUTE_DIRECTORY) && SameCustomSlotFile(source, change.target))
+      continue;
+    char message[220] = {};
+    sprintf_s(message, "「%s」中已存在截图 %s，请更换名称、优先级或勾选范围。",
+      i == 0 ? "公共" : scope.names[i - 1], filename);
+    PopMessage(hDlg, message);
+    return false;
+  }
+
+  char tempFolder[maxPath] = {}, snapshot[maxPath] = {};
+  const DWORD tempLength = GetTempPathA(maxPath, tempFolder);
+  if (!tempLength || tempLength >= maxPath || !GetTempFileNameA(tempFolder, "fvm", 0, snapshot))
+  {
+    PopMessage(hDlg, "无法创建临时截图文件。");
+    return false;
+  }
+  bool prepared = false;
+  if (renameSlot)
+    prepared = CopyFileA(source, snapshot, FALSE) != FALSE;
+  else
+  {
+    int width = 0, height = 0;
+    ColorToBitmap(customInfo.image, snapshot);
+    prepared = GetBitmapRect(snapshot, &width, &height) && width == customWidth && height == customHeight;
+  }
+  if (!prepared)
+  {
+    DeleteFileA(snapshot);
+    PopMessage(hDlg, "无法读取或生成截图。");
+    return false;
+  }
+
+  bool saved = true;
+  for (int i = 0; i <= scope.labels && saved; i++)
+  {
+    auto &change = changes[i];
+    if (!change.create)
+      continue;
+    char staged[maxPath] = {};
+    if (EnsureCustomSlotFolder(scope.folders[i]) && GetTempFileNameA(scope.folders[i], "fvm", 0, staged))
+    {
+      change.added = CopyFileA(snapshot, staged, FALSE)
+        && MoveFileExA(staged, change.target, MOVEFILE_WRITE_THROUGH);
+      if (!change.added)
+        DeleteFileA(staged);
+    }
+    saved = change.added;
+  }
+
+  // 先发布全部新副本，再移走不再归属的旧副本。移动失败可恢复已移走的原图。
+  for (int i = 0; i <= scope.labels && saved; i++)
+  {
+    auto &change = changes[i];
+    if (!change.removeOld)
+      continue;
+    char oldPath[maxPath] = {};
+    GetCustomSlotPath(oldPath, scope.folders[i], customInfo.oldFilename);
+    if (!SameCustomSlotFile(snapshot, oldPath) || !GetTempFileNameA(scope.folders[i], "fvm", 0, change.backup))
+    {
+      saved = false;
+      break;
+    }
+    saved = MoveFileExA(oldPath, change.backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!saved)
+    {
+      DeleteFileA(change.backup);
+      change.backup[0] = 0;
+    }
+    else
+      saved = SameCustomSlotFile(snapshot, change.backup);
+  }
+  DeleteFileA(snapshot);
+
+  bool cleanup = true;
+  for (int i = 0; i <= scope.labels; i++)
+  {
+    const auto &change = changes[i];
+    if (change.backup[0])
+    {
+      if (saved)
+        cleanup &= DeleteFileA(change.backup) != FALSE;
+      else
+      {
+        char oldPath[maxPath] = {};
+        GetCustomSlotPath(oldPath, scope.folders[i], customInfo.oldFilename);
+        cleanup &= MoveFileExA(change.backup, oldPath, MOVEFILE_WRITE_THROUGH) != FALSE;
+      }
+    }
+    if (!saved && change.added)
+      cleanup &= DeleteFileA(change.target) != FALSE;
+  }
+  if (!cleanup)
+    PopMessage(hDlg, saved ? "已保存，旧截图的临时备份未能删除。"
+      : "截图保存失败，部分文件未能恢复，请检查相关卡槽目录中的 fvm 临时备份。");
+  else if (!saved)
+    PopMessage(hDlg, "截图保存失败。请检查目录权限、文件占用，或重新打开以读取已变化的截图。");
+  if (saved || !cleanup)
+    LoadCustom();
+  return saved;
 }
 
 //自定卡槽输入框过程函数
@@ -838,8 +1067,9 @@ INT_PTR CALLBACK CustomDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
     //设置组合框内容
     SetItemText(hDlg, idName, customInfo.oldName, 6);
     InitComboBox(hDlg, idPriority, customInfo.oldPriority);
-    if (GetDlgItem(hDlg, idBelong))
-      ShowWindow(GetDlgItem(hDlg, idBelong), SW_HIDE);
+    SetWindowLongPtrA(hDlg, DWLP_USER, lParam);
+    const auto &scope = *reinterpret_cast<const CustomSlotScope *>(lParam);
+    InitCustomSlotChecks(hDlg, scope);
     SetTimer(hDlg, 1, 1, NULL);//设置0ms定时器，将选中文本操作延后
   }
   return TRUE;
@@ -875,58 +1105,18 @@ INT_PTR CALLBACK CustomDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
       GetDlgItemTextA(hDlg, idPriority, priorityStr, sizeof(priorityStr));
       customInfo.newPriority = atoi(priorityStr);
 
-      if (!EnsureCustomFolder())
+      wchar_t name[20] = {};
+      if (MultiByteToWideChar(CP_ACP, 0, customInfo.newName, -1, name, _countof(name)) == 0
+        || wcspbrk(name, L"\\/:"))
       {
-        PopMessage(hDlg, "无法创建所选列表的自定卡槽目录");
+        PopMessage(hDlg, "卡片名称中不能有路径分隔符或冒号。");
         break;
       }
-      char oldPath[maxPath] = {}, newPath[maxPath] = {};
-      sprintf_s(oldPath, "%s\\%s", customFolder, customInfo.oldFilename);
-      sprintf_s(newPath, "%s\\%s_%d.png", customFolder, customInfo.newName, customInfo.newPriority);
-
-      //文件已存在则提示修改
-      if (FileExist(newPath))
-      {
-        //特例：重命名时不作修改是允许的，此时直接结束对话框
-        if (customInfo.code != -1 && strcmp(oldPath, newPath) == 0)
-        {
-          EndDialog(hDlg, IDOK);// 结束对话框
-          return TRUE;
-        }
-        //其他情况弹窗提示文件已存在
-        char message[100];
-        sprintf_s(message, "截图[%s_%d.png]已存在，\n请使用其他名称或优先级。",
-          customInfo.newName, customInfo.newPriority);
-        PopMessage(hDlg, message);
+      const auto &scope = *reinterpret_cast<const CustomSlotScope *>(GetWindowLongPtrA(hDlg, DWLP_USER));
+      char filename[32] = {};
+      sprintf_s(filename, "%s_%d.png", customInfo.newName, customInfo.newPriority);
+      if (!SaveCustomSlotOwners(hDlg, scope, filename))
         break;
-      }
-
-      //新增卡片：保存到文件并记入自定卡槽
-      if (customInfo.code == -1)
-      {
-        //保存到文件
-        ColorToBitmap(customInfo.image, newPath);
-        if (!FileExist(newPath))
-        {
-          PopMessage(hDlg, "截图保存失败");
-          break;
-        }
-        //添加到custom数组
-        sprintf_s(custom[customNum].name, "%s_%d", customInfo.newName, customInfo.newPriority);
-        CopyMap(custom[customNum].image, customInfo.image);
-        customNum++;
-      }
-      else //重命名卡片
-      {
-        //重命名文件
-        if (rename(oldPath, newPath) != 0)
-        {
-          PopMessage(hDlg, "截图重命名失败");
-          break;
-        }
-        //重命名custom数组
-        sprintf_s(custom[customInfo.code].name, "%s_%d", customInfo.newName, customInfo.newPriority);
-      }
       EndDialog(hDlg, IDOK);// 结束对话框
       return TRUE;
     }
@@ -942,8 +1132,40 @@ INT_PTR CALLBACK CustomDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
 //编辑自定卡槽
 int EditCustom()
 {
+  CustomSlotScope scope;
+  scope.labels = ScanTagNames(scope.names, maxTagNum);
+  strcpy_s(scope.folders[0], "自定卡槽");
+  for (int i = 1; i <= scope.labels; i++)
+  {
+    sprintf_s(scope.folders[i], "..\\%s\\用户参数\\自定卡槽", scope.names[i - 1]);
+    if (_stricmp(customFolder, scope.folders[i]) == 0)
+      scope.current = i;
+  }
+  if (scope.current == 0 && _stricmp(customFolder, scope.folders[0]) != 0)
+  {
+    PopMessage(hWndTool, "当前列表已不存在，请重新选择归属。");
+    return IDCANCEL;
+  }
+
+  if (customInfo.code != -1)
+  {
+    scope.originals[scope.current] = true;
+    // 公共截图单独编辑。私有目录只合并内容相同的同名副本。
+    if (scope.current != 0)
+    {
+      char source[maxPath] = {};
+      GetCustomSlotPath(source, scope.folders[scope.current], customInfo.oldFilename);
+      for (int i = 1; i <= scope.labels; i++)
+        if (i != scope.current)
+        {
+          char other[maxPath] = {};
+          GetCustomSlotPath(other, scope.folders[i], customInfo.oldFilename);
+          scope.originals[i] = SameCustomSlotFile(source, other);
+        }
+    }
+  }
   return (int)DialogBoxParamA(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_CUSTOM),
-    hWndTool, CustomDialogProc, 0);
+    hWndTool, CustomDialogProc, reinterpret_cast<LPARAM>(&scope));
 }
 
 //目标卡片输入框过程函数

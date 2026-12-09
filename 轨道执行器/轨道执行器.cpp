@@ -17238,6 +17238,7 @@ struct PageInfo
   int curRow; // 当前行数
   int errorY[21]; // 每页翻页误差
   int clickY[21]; // 每页点击位置
+  int barY[21]; // 选卡扫描时实际读到的滚动条位置
 };
 // 获取滚动条位置和长度。无滚动条返回-1，已经到底返回0，可以正常翻页返回1
 int GetScrollBarLocation(int task, int &barY, int &barLength, int scrollX, int scrollY, int scrollHeight)
@@ -17291,6 +17292,14 @@ bool ScrollToNextPage(int task, int account, int page, int scrollX, int scrollY,
   int oldBarY = 0;
   int barLength = 0;
   int scrollState = GetScrollBarLocation(task, oldBarY, barLength, scrollX, scrollY, scrollHeight);
+
+  // 选卡背包不足一页时，仍然需要扫描首屏。
+  if (scrollState == -1 && pPageInfo && !pPageInfo->isRecipe && pPageInfo->rowNumPerPage == 4)
+  {
+    pPageInfo->rowNum = pPageInfo->rowNumPerPage;
+    pPageInfo->curRow = 0;
+    return page == 0;
+  }
 
   // 2. 点击翻页位置
   bool isPageRequired = true; // 是否需要翻页
@@ -17529,83 +17538,94 @@ void SavePageInfo(int task, int page, PageInfo &pageInfo)
   sprintf_s(tip, "行数=%d\nmin=%d max=%d", pageInfo.rowNum, minError, maxError);
   ReportError(task, 0, "翻页误差测试", tip, END_TASK);
 }
-// 自动带卡首轮查找：输入空卡槽信息(isSlotRequired)，输出每张卡的最佳候选卡信息和每页翻页位置
-// 只查找星级不超过maxStar的卡片
-void ScanCustom(int task, int account, bool(&isSlotRequired)[maxSlotNum + 1], CustomInfo(&best)[maxSlotNum + 1],
-  PageInfo &pageInfo, int maxStar, bool privateShot)
+// 标签图优先于任意公共图，同一来源再比较模板优先级。
+static int CustomCandidateRank(bool privateShot, int priority)
 {
-  Candidate candidate[maxSlotNum + 1] = {}; // 21张卡的候选卡信息
-  int bestPriority[maxSlotNum + 1] = {}; // 21张卡已找到的最高优先级
+  return (privateShot ? 256 : 0) + priority;
+}
+
+// 用同一趟背包扫描查询两种来源，整包没有命中标签图时才采用公共候选。
+static void ScanCustom(int task, int account, const char *const (&names)[maxSlotNum + 1],
+  CustomInfo (&best)[maxSlotNum + 1], PageInfo &pageInfo, int maxStar,
+  bool firstCard = false, int minPriority = -128)
+{
+  Candidate candidate[maxSlotNum + 1][2] = {};
+  int bestRank[maxSlotNum + 1] = {};
+  int bestPosition[maxSlotNum + 1] = {};
   bool anyCandidate = false;
 
-  for (int order = 1; order <= work[task].originalSlotNum[account]; order++)
-    if (isSlotRequired[order])
+  for (int order = 1; order <= maxSlotNum; ++order)
+    if (names[order])
     {
-      GetCandidate(task, work[task].originalSlot[account][order].name, candidate[order], privateShot);
-      anyCandidate = anyCandidate || candidate[order].num > 0;
-      best[order].shotMissed = candidate[order].num == 0; // 记录缺少截图的卡
-      bestPriority[order] = -99; // 最高优先级预设为-99（不存在）
-      best[order].code = -1; // 最高优先级编号预设为-1（不存在）
-      best[order].star = -1; // 最高星级预设为-1（不存在）
+      best[order].code = -1;
+      best[order].star = -1;
+      best[order].shotMissed = true;
+      bestRank[order] = -999;
+      bestPosition[order] = 44;
+      for (int scope = 0; scope < 2; ++scope)
+      {
+        Candidate &cards = candidate[order][scope];
+        GetCandidate(task, names[order], cards, scope == 0);
+        while (cards.num && cards.priority[cards.num - 1] < minPriority)
+          --cards.num;
+        if (cards.num)
+          best[order].shotMissed = false;
+      }
+      anyCandidate |= !best[order].shotMissed;
     }
 
   if (!anyCandidate)
     return;
 
-  // 进行20次翻页识别
   ForcedUpdateMap(task, account);
-  for (int page = 0; page <= 20; page++)
+  for (int page = 0; page <= 20; ++page)
   {
-    // 翻页并截图
-    if (!ScrollToNextPage(task, account, page, customScrollX, customScrollY,
-      customScrollHeight, &pageInfo))
-    {
-      // SavePageInfo(task, page, pageInfo);
+    if (!ScrollToNextPage(task, account, page, customScrollX, customScrollY, customScrollHeight, &pageInfo))
       return;
-    }
 
-    // 1. 确定防御卡起始识别高度
     LocateCellY(task, account);
-    // 记录每页卡池位置，用于计算翻页量
     pageInfo.errorY[page] = reserve[task].cellY - cellY0;
+    int length;
+    GetScrollBarLocation(task, pageInfo.barY[page], length, customScrollX, customScrollY, customScrollHeight);
 
-    // 2. 等待本页防御卡加载完成
     int counter = 0;
     while (!IsCustomLoaded(task))
     {
-      counter++;
-      if (counter > 30)
+      if (++counter > 30)
         ReportError(task, account, "选卡加载失败", "选卡加载失败");
-      // 间隔1秒再次截图
       CheckSleep(task, 1000);
       ForcedUpdateMap(task, account);
     }
 
-    // 在本页搜索每一个空卡槽
-    for (int order = 1; order <= work[task].originalSlotNum[account]; order++)
-      if (isSlotRequired[order])
-        // 搜索这个卡槽的所有候选卡（优先级从高到低）
-        for (int i = 0; i < candidate[order].num; i++)
+    for (int order = 1; order <= maxSlotNum; ++order)
+      if (names[order])
+        for (int scope = 0; scope < 2; ++scope)
         {
-          // 如果此候选卡的优先级小于已找到的最高优先级，则结束本卡查找
-          if (candidate[order].priority[i] < bestPriority[order])
-            break;
+          const Candidate &cards = candidate[order][scope];
+          for (int i = 0; i < cards.num; ++i)
+          {
+            const int rank = CustomCandidateRank(scope == 0, firstCard ? 0 : cards.priority[i]);
+            if (rank < bestRank[order])
+              break;
 
-          // 查找此候选卡在本页最高星/最靠前卡片的星级
-          int star = FindCustom(task, candidate[order].code[i], work[task].customOption, 0, maxStar);
-          // 如果查找成功
-          if (star >= 0)
-            // 如果此卡优先级更高，或最高星模式下优先级相同但星级更高，则更新最优卡
-            if (candidate[order].priority[i] > bestPriority[order] ||
-              (candidate[order].priority[i] == bestPriority[order]
-                && work[task].customOption == 0 && star > best[order].star))
+            int row = 0, column = 0;
+            const int option = firstCard ? 1 : work[task].customOption;
+            const int star = FindCustom(task, cards.code[i], option, 0, maxStar, &row, &column);
+            const int position = row * 11 + column;
+            if (star >= 0 && (rank > bestRank[order]
+              || (option == 0 && star > best[order].star)
+              || (firstCard && page == best[order].page && position < bestPosition[order])))
             {
-              bestPriority[order] = candidate[order].priority[i];
+              bestRank[order] = rank;
+              bestPosition[order] = position;
               best[order].star = star;
-              best[order].code = candidate[order].code[i];
+              best[order].code = cards.code[i];
               best[order].page = page;
             }
+          }
         }
+    if (firstCard && bestRank[1] >= CustomCandidateRank(true, 0))
+      return;
   }
 }
 // 携带指定星级自定卡槽，返回是否携带成功。targetStar==-1时携带任意星级
@@ -17626,7 +17646,14 @@ bool TakeCustom(int task, int account, int customCode, int targetStar, int targe
     {
       if (page > 0) // 第一次没找到就返回false
         return false;
-      int targetRow = min(targetPage * pPageInfo->rowNumPerPage, pPageInfo->rowNum - pPageInfo->rowNumPerPage);
+      const int lastRow = max(0, pPageInfo->rowNum - pPageInfo->rowNumPerPage);
+      const int targetRow = min(targetPage * pPageInfo->rowNumPerPage, lastRow);
+      int barY, barLength;
+      GetScrollBarLocation(task, barY, barLength, customScrollX, customScrollY, customScrollHeight);
+      if (pPageInfo->barY[targetPage] == barY)
+        pPageInfo->curRow = targetRow;
+      else if (pPageInfo->curRow == targetRow)
+        pPageInfo->curRow = -pPageInfo->rowNumPerPage;
       ScrollToRow(task, account, targetRow, customScrollX, customScrollY,
         customScrollHeight, pPageInfo);
     }
@@ -19954,15 +19981,6 @@ int LoadTrackFrom(int task, int account, const char *extendedPath, char(&info)[1
   line++;
   if (strstr(s, "轨道版本号=")) // 有版本号则再读一行
   {
-    // 检查版本号
-    char currentVerStr[100] = {};
-    char trackVerStr[100] = {};
-    sscanf_s(version + 1, "%s", currentVerStr, (unsigned)sizeof(currentVerStr));
-    sscanf_s(s + 12, "%s", trackVerStr, (unsigned)sizeof(trackVerStr));
-    int currentVer = GetIntegerVersion(currentVerStr); // 当前版本号
-    int trackVer = GetIntegerVersion(trackVerStr); // 轨道文件版本号
-    if (currentVer < trackVer)
-      return WriteInfo(info, f, path, line, s, "轨道编辑器版本过低", "更新到最新版本。", hMutexTrack);
     fgets(f, s); // 读取第2行：人物1位置
     line++;
   }
@@ -35128,23 +35146,13 @@ void TakeCustomGroup(int task, int account, bool(&isSlotRequired)[maxSlotNum + 1
 {
   char message[100] = {};
 
-  // 1. 首轮扫描：检查每个空卡槽所能匹配的最佳卡片，记录翻页信息
+  const char *names[maxSlotNum + 1] = {};
+  for (int order = 1; order <= work[task].originalSlotNum[account]; ++order)
+    if (isSlotRequired[order])
+      names[order] = work[task].originalSlot[account][order].name;
   CustomInfo best[maxSlotNum + 1] = {};
-  PageInfo privatePages = { 4 }, publicPages = { 4 };
-  ScanCustom(task, account, isSlotRequired, best, privatePages, maxStar, true);
-
-  bool publicSlots[maxSlotNum + 1] = {};
-  CustomInfo fallback[maxSlotNum + 1] = {};
-  for (int order = 1; order <= work[task].originalSlotNum[account]; ++order)
-    publicSlots[order] = isSlotRequired[order] && best[order].code == -1;
-  ScanCustom(task, account, publicSlots, fallback, publicPages, maxStar, false);
-  for (int order = 1; order <= work[task].originalSlotNum[account]; ++order)
-    if (publicSlots[order])
-    {
-      const bool missing = best[order].shotMissed && fallback[order].shotMissed;
-      best[order] = fallback[order];
-      best[order].shotMissed = missing;
-    }
+  PageInfo pages = { 4 };
+  ScanCustom(task, account, names, best, pages, maxStar);
 
   // 如果某张空卡槽最优编号为-1，宣告order号卡不存在
   for (int order = 1; order <= work[task].originalSlotNum[account]; order++)
@@ -35174,7 +35182,6 @@ void TakeCustomGroup(int task, int account, bool(&isSlotRequired)[maxSlotNum + 1
   for (int order = 1; order <= work[task].originalSlotNum[account]; order++)
     if (isSlotRequired[order])
     {
-      PageInfo &pages = publicSlots[order] ? publicPages : privatePages;
       if (!TakeCustom(task, account, best[order].code, best[order].star, best[order].page, &pages))
       {
         sprintf_s(message, "未找到绑定[%s]或占位卡", work[task].originalSlot[account][order].name);
@@ -35185,31 +35192,14 @@ void TakeCustomGroup(int task, int account, bool(&isSlotRequired)[maxSlotNum + 1
 // 携带咖啡粉。isDay为真时携带非负优先级，否则携带任意优先级
 void TakeCoffee(int task, int account, int maxStar, bool isDay)
 {
-  char message[100] = {};
-
-  bool hasShot = false;
-  for (bool privateShot : { true, false })
-  {
-    Candidate candidate = {};
-    GetCandidate(task, "咖啡粉", candidate, privateShot);
-    int codes[_countof(candidate.code)] = {};
-    int count = 0;
-    for (int i = 0; i < candidate.num; ++i)
-      if (!isDay || candidate.priority[i] >= 0)
-        codes[count++] = candidate.code[i];
-    if (count > 0)
-    {
-      hasShot = true;
-      if (TakeMultiCustom(task, account, codes, count, maxStar))
-        return;
-    }
-  }
-  if (!hasShot)
-  {
-    sprintf_s(message, "自定卡槽中没有[咖啡粉]截图");
-    ReportError(task, account, "缺少卡槽截图", message, SKIP_TASK);
-  }
-  ReportError(task, account, "找卡失败3", "未找到绑定[咖啡粉]或占位卡");
+  const char *names[maxSlotNum + 1] = { nullptr, "咖啡粉" };
+  CustomInfo best[maxSlotNum + 1] = {};
+  PageInfo pages = { 4 };
+  ScanCustom(task, account, names, best, pages, maxStar, true, isDay ? 0 : -128);
+  if (best[1].shotMissed)
+    ReportError(task, account, "缺少卡槽截图", "自定卡槽中没有[咖啡粉]截图", SKIP_TASK);
+  if (!TakeCustom(task, account, best[1].code, best[1].star, best[1].page, &pages))
+    ReportError(task, account, "找卡失败3", "未找到绑定[咖啡粉]或占位卡");
 }
 
 // 如果卡组全空，携带咖啡粉或占位卡
@@ -39478,15 +39468,19 @@ void EditAdvancedPath(int task, Advance &advance)
     advance.advancedLoopCount = 1;
 }
 // 【P117】编辑高级列表的循环与条件
-void EditAdvancedOptions(int task, Advance &advance)
+bool EditAdvancedOptions(int task, Advance &advance)
 {
   if (advance.advancedPath[0] == 0)
   {
     PopMessage(task, "请先双击 1P 轨道格，选择这个高级列表要执行的 txt。");
-    return;
+    return false;
   }
-  DialogBoxParamA(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_ADVCFG),
-    hWndActuator, AdvancedCfgProc, (LPARAM)&advance);
+  Advance edited = advance;
+  if (DialogBoxParamA(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_ADVCFG),
+    hWndActuator, AdvancedCfgProc, (LPARAM)&edited) != IDOK)
+    return false;
+  advance = edited;
+  return true;
 }
 
 
@@ -43239,8 +43233,8 @@ void ViewList()
           }
           else
           {
-            // 【P116】2P 格不显示条件细节，双击才进设置
-            PrintButton(buttonAdvance, pageOrder + 1, contentOrder, "-", 0, 0);
+            PrintButton(buttonAdvance, pageOrder + 1, contentOrder,
+              IsStandardEditor(list) ? "循环与条件" : "-", 0, 0);
           }
         }
         // 【P113】营地任务：1P 格不再显示列表路径，2P 格显示这一行用的配置名
@@ -51361,22 +51355,130 @@ static void EditStandardRow(int list, int order, int item, int hit)
     }
     return;
   case TRACK_1:
-    if (order == 22)
-    {
-      EditAdvancedOptions(GetTask(list), row);
-      editor.dirty = true;
-    }
+    if (IsAdvancedList(row) && hit == 1)
+      editor.dirty |= EditAdvancedOptions(GetTask(list), row);
     return;
   }
 }
 
+// 数字区域的双击与同区域的单击交换共享入口，单击在双击判定期结束后生效。
+struct DeckNumberClick
+{
+  int area, list, page, order, selected, x, y;
+  ULONGLONG tick;
+  bool shift;
+};
+
+static bool IsEditableDeckNumber(int list, int area, int order)
+{
+  auto &data = plot[list];
+  const int item = area % 100;
+  return area / 10000 == 1 && (item == DECK_0 || item == DECK_1)
+    && !data.isAdvanceLocked && !data.isAdvanceStarted_Confirm
+    && order >= 0 && order < data.advanceNum && !IsNoDeck(data.advance[order]);
+}
+
+static int DeckNumberMaximum(Advance &row)
+{
+  return IsNoBattle(row) ? 1 : maxGameDeck;
+}
+
+static bool EditDeckNumber(int list, int order, int item)
+{
+  Advance &row = plot[list].advance[order];
+  const int maximum = DeckNumberMaximum(row);
+  const int account = item == DECK_0 ? 0 : 1;
+  int &current = row.deck[account];
+  char text[16] = {}, prompt[96] = {};
+  sprintf_s(text, "%d", current);
+  sprintf_s(prompt, "请输入卡组编号（0～%d）。", maximum);
+  while (NewInputBox(text, sizeof(text), prompt, "选择卡组", text) == IDOK)
+  {
+    const int value = StrToNat(text);
+    if (value >= 0 && value <= maximum)
+    {
+      if (value == current)
+        return false;
+      current = value;
+      if (IsStandardEditor(list))
+      {
+        SetStandardSoloHost(row);
+        standardEditor[list].dirty = true;
+      }
+      return true;
+    }
+    sprintf_s(prompt, "请输入 0～%d 之间的整数。", maximum);
+  }
+  return false;
+}
+
+static bool ExchangeDeckNumber(const DeckNumberClick &click)
+{
+  const int selectedOrder = click.selected - 100;
+  auto &data = plot[click.list];
+  if (IsStandardEditor(click.list) || selectedOrder < 0 || selectedOrder >= data.advanceNum
+    || selectedOrder == click.order || IsNoBattle(data.advance[click.order])
+    || IsNoBattle(data.advance[selectedOrder]))
+    return false;
+
+  const int item = click.area % 100;
+  const int account = item == DECK_0 ? 0 : 1;
+  int &oldValue = data.advance[click.order].deck[account];
+  int &newValue = data.advance[selectedOrder].deck[account];
+  if (oldValue == newValue)
+    return false;
+  if (click.shift)
+    BatchExchange(click.list, item, oldValue, newValue);
+  else
+    Swap(&oldValue, &newValue);
+  return true;
+}
+
 void EditAdvance()
 {
+  DeckNumberClick deckClick = {};
   char message[200] = {};
   int xPos, yPos, buttons; // 鼠标按下
   RepaintAdvance(); // 绘制高级参数界面
   while (true)// 循环检测鼠标事件
   {
+    if (deckClick.area)
+    {
+      const auto &data = plot[curList];
+      const bool sameList = deckClick.list == curList && deckClick.page == data.advancePage
+        && deckClick.selected == data.advanceSelected
+        && IsEditableDeckNumber(curList, deckClick.area, deckClick.order);
+      const int next = lastClickMessage;
+      const bool expired = GetTickCount64() - deckClick.tick > GetDoubleClickTime();
+      if (sameList && !expired && next / 100000000 == 1)
+      {
+        const int x = next % 100000000 / 10000, y = next % 10000;
+        if (GetArea(x, y) == deckClick.area
+          && 2 * abs(x - deckClick.x) <= GetSystemMetrics(SM_CXDOUBLECLK)
+          && 2 * abs(y - deckClick.y) <= GetSystemMetrics(SM_CYDOUBLECLK))
+        {
+          lastClickMessage = 0;
+          if (EditDeckNumber(curList, deckClick.order, deckClick.area % 100))
+          {
+            SaveList(curList);
+            SaveParameter();
+          }
+          deckClick = {};
+          RepaintAdvance();
+          continue;
+        }
+      }
+      if (!sameList || expired || next)
+      {
+        if (sameList && ExchangeDeckNumber(deckClick))
+        {
+          SaveList(curList);
+          SaveParameter();
+          RepaintAdvance();
+        }
+        deckClick = {};
+      }
+    }
     if (lastClickMessage > zero) // 检测到鼠标按下
     {
       buttons = lastClickMessage / 100000000;
@@ -51386,6 +51488,13 @@ void EditAdvance()
       area = GetArea(xPos, yPos);
       if (buttons == 1)// 如果按下的是左键
       {
+        const int order = (plot[curList].advancePage - 1) * advanceNumPerPage + area % 10000 / 100 - 1;
+        if (IsEditableDeckNumber(curList, area, order))
+        {
+          deckClick = { area, curList, plot[curList].advancePage, order, plot[curList].advanceSelected,
+            xPos, yPos, GetTickCount64(), (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 };
+          continue;
+        }
         if (area == 1)
         {
           mode = 1;
@@ -53219,6 +53328,18 @@ static int TestStandardFormat()
   const bool extendedDeck = WriteStandardConfig(path, config, true)
     && ReadStandardConfig(path, config, nullptr, error)
     && config[5].deck[0] == 18 && config[5].deck[1] == 7;
+  const Advance brush = config[standardMainOrder];
+  config.insert(config.begin() + standardMainOrder + 1, brush);
+  config.back().advancedLoopCount = 4;
+  strcpy_s(config.back().advancedTimeRange, "B21:10");
+  strcpy_s(config.back().advancedWeekdays, "1-5");
+  const bool crossConditions = WriteStandardConfig(path, config, true)
+    && ReadStandardConfig(path, config, nullptr, error)
+    && config.size() == standardRowCount + 1 && IsAdvancedList(config.back())
+    && config.back().advancedLoopCount == 4
+    && strcmp(config.back().advancedTimeRange, "B21:10") == 0
+    && strcmp(config.back().advancedWeekdays, "1-5") == 0;
+  config.erase(config.begin() + standardMainOrder + 1);
   config[5].deck[0] = 19;
   const bool prepared = WriteStandardConfig(path, config, true);
 
@@ -53253,10 +53374,10 @@ static int TestStandardFormat()
   sprintf_s(logPath, "%sstandard-format-test.log", g_configRoot);
   if (fopen_s(&file, logPath, "w") != 0)
     return 1;
-  fprintf(file, "migrated=%d saved=%d extendedDeck=%d blocked=%d invalidColumn=%d shortBlocked=%d\n",
-    migrated, saved, extendedDeck, blocked, rejected, shortBlocked);
+  fprintf(file, "migrated=%d saved=%d extendedDeck=%d crossConditions=%d blocked=%d invalidColumn=%d shortBlocked=%d\n",
+    migrated, saved, extendedDeck, crossConditions, blocked, rejected, shortBlocked);
   fclose(file);
-  return migrated && saved && extendedDeck && blocked && rejected && shortBlocked ? 0 : 1;
+  return migrated && saved && extendedDeck && crossConditions && blocked && rejected && shortBlocked ? 0 : 1;
 }
 
 static int TestStandardBatchDialog()
@@ -53939,8 +54060,40 @@ static int TestScopedCustomShots()
     && matched[0] && matched[1] && matchedUnlocked[0] && matchedUnlocked[1] ? 0 : 1;
 }
 
+static int TestDeckAndCandidateRules()
+{
+  const bool privatePriority = CustomCandidateRank(true, -1) > CustomCandidateRank(false, 9)
+    && CustomCandidateRank(false, 9) > CustomCandidateRank(false, 0);
+  auto &data = plot[0];
+  data.advanceNum = 2;
+  data.advance[0].deck[0] = 4;
+  data.advance[1].deck[0] = 18;
+  data.advanceSelected = 100;
+  const DeckNumberClick click = { 10200 + DECK_0, 0, 1, 1, 100, 0, 0, 0, false };
+  const bool range = IsEditableDeckNumber(0, click.area, 1) && DeckNumberMaximum(data.advance[1]) == 18;
+  const bool exchanged = ExchangeDeckNumber(click) && data.advance[0].deck[0] == 18 && data.advance[1].deck[0] == 4;
+  data.isAdvanceLocked = true;
+  const bool locked = !IsEditableDeckNumber(0, click.area, 1);
+  FILE *log = nullptr;
+  if (fopen_s(&log, "deck-candidate-test.log", "w") != 0)
+    return 1;
+  fprintf(log, "privatePriority=%d deckRange=%d singleSwap=%d locked=%d\n",
+    privatePriority, range, exchanged, locked);
+  fclose(log);
+  return privatePriority && range && exchanged && locked ? 0 : 1;
+}
+
 int main(int argc, char *argv[])
 {
+  if (argc == 2 && strcmp(argv[1], "--deck-candidate-test") == 0)
+    return TestDeckAndCandidateRules();
+  if (argc == 3 && strcmp(argv[1], "--track-version-test") == 0)
+  {
+    EnsureConfigRoot();
+    hMutexTrack = CreateMutexA(nullptr, FALSE, nullptr);
+    char info[1000] = {};
+    return LoadTrackFrom(0, 0, argv[2], info) == 0 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--p113ttest") == 0)
     return TestScopedCustomShots();
   if (argc == 2 && strcmp(argv[1], "--list-account-test") == 0)
