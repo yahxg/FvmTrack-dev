@@ -23,6 +23,61 @@ function Fetch([string]$Url,[string]$Output) {
   $ProgressPreference = 'SilentlyContinue'
   Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Output -TimeoutSec 120
 }
+function Confirm-Release($Manifest) {
+  Add-Type -AssemblyName System.Windows.Forms
+  $newline = [Environment]::NewLine
+  $message = "发现新版本 v$($Manifest.version)（{0:N1} MB）。是否现在下载？$newline${newline}下载完成后，程序会等任务和启动队列空闲再安装。" -f ($Manifest.size / 1MB)
+  return [Windows.Forms.MessageBox]::Show($message, '发现新版本', 'YesNo', 'Information', 'Button2') -eq 'Yes'
+}
+function Download-Release([string]$Url,[string]$Output,$Manifest,$Owner) {
+  $form = [Windows.Forms.Form]::new()
+  $form.Text = "正在下载 v$($Manifest.version)"
+  $form.StartPosition = 'CenterScreen'
+  $form.FormBorderStyle = 'FixedDialog'
+  $form.ControlBox = $false
+  $form.ClientSize = [Drawing.Size]::new(400, 85)
+  $label = [Windows.Forms.Label]::new()
+  $label.SetBounds(16, 12, 368, 24)
+  $label.Text = '正在连接下载服务器…'
+  $bar = [Windows.Forms.ProgressBar]::new()
+  $bar.SetBounds(16, 43, 368, 22)
+  $bar.Maximum = [int]$Manifest.size
+  $form.Controls.Add($label)
+  $form.Controls.Add($bar)
+  $response = $null
+  $inputStream = $null
+  $outputStream = $null
+  try {
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
+    $request = [Net.HttpWebRequest]::Create($Url)
+    $request.Timeout = 120000
+    $request.ReadWriteTimeout = 120000
+    $response = $request.GetResponse()
+    $inputStream = $response.GetResponseStream()
+    $outputStream = [IO.File]::Open($Output, 'CreateNew', 'Write', 'None')
+    $buffer = [byte[]]::new(65536)
+    $downloaded = 0L
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+      if ($Owner -and $Owner.HasExited) { throw 'The actuator exited during download.' }
+      $downloaded += $count
+      if ($downloaded -gt $Manifest.size) { throw 'Package exceeds the signed size.' }
+      $outputStream.Write($buffer, 0, $count)
+      if ($timer.ElapsedMilliseconds -ge 100 -or $downloaded -eq $Manifest.size) {
+        $bar.Value = [int]$downloaded
+        $label.Text = '{0:N2} / {1:N2} MB 已下载' -f ($downloaded / 1MB), ($Manifest.size / 1MB)
+        [Windows.Forms.Application]::DoEvents()
+        $timer.Restart()
+      }
+    }
+  } finally {
+    if ($outputStream) { $outputStream.Dispose() }
+    if ($inputStream) { $inputStream.Dispose() }
+    if ($response) { $response.Dispose() }
+    $form.Dispose()
+  }
+}
 function Verify-Manifest([string]$JsonPath,[string]$SignaturePath) {
   $raw = [IO.File]::ReadAllBytes($JsonPath)
   $sig = [IO.File]::ReadAllBytes($SignaturePath)
@@ -95,10 +150,15 @@ function Restore-EditedPresets([string]$Stage) {
     $parsed = Get-Content -LiteralPath $baselinePath -Encoding UTF8 -Raw | ConvertFrom-Json
     foreach ($property in $parsed.PSObject.Properties) { $baseline[$property.Name] = [string]$property.Value }
   }
+  $forcedPath = Join-Path $Stage 'updater\guild-overwrite.txt'
+  $forced = if (Test-Path -LiteralPath $forcedPath -PathType Leaf) {
+    Get-Content -LiteralPath $forcedPath -Encoding UTF8
+  }
   $presets = @('预制轨道','预制列表') | ForEach-Object { Join-Path $Root $_ } |
     Where-Object { Test-Path -LiteralPath $_ -PathType Container }
   foreach ($f in Get-ChildItem -LiteralPath $presets -Recurse -File) {
     $relative = $f.FullName.Substring($Root.Length + 1).Replace('\','/')
+    if ($relative -in $forced) { continue }
     if ($baseline.ContainsKey($relative) -and $baseline[$relative] -eq (File-Sha256 $f.FullName)) { continue }
     $destination = Join-Path $Stage $relative
     if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
@@ -225,7 +285,8 @@ try {
     $manifest = Verify-Manifest $json $sig
     if ((Read-Version $manifest.version) -le $current) { exit 0 }
     $package = Join-Path $Scratch $manifest.asset
-    Fetch "$base/download/v$($manifest.version)/$($manifest.asset)" $package
+    if (!$owner -or $owner.HasExited -or !(Confirm-Release $manifest) -or $owner.HasExited) { exit 0 }
+    Download-Release "$base/download/v$($manifest.version)/$($manifest.asset)" $package $manifest $owner
   }
   if ((Read-Version $manifest.version) -le $current) { exit 0 }
   Verify-Package $package $manifest

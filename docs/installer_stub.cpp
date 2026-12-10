@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "../third_party/miniz/miniz.h"
+#include "../release_version.h"
 
 namespace fs = std::filesystem;
 using namespace std::literals;
@@ -77,7 +78,7 @@ bool IsPublic(std::wstring_view path)
 
 bool PreserveExisting(std::wstring_view path)
 {
-  return Equals(path, L"qqbot\\config.json")
+  return Equals(path, L"qqbot\\config.json") || Equals(path, L"k1p.txt") || Equals(path, L"k2p.txt")
     || Equals(path, L"预制列表\\打卡.txt")
     || StartsWith(path, L"预制列表\\营地配置\\")
     || Equals(path, L"用户参数\\文本\\秒杀站点.txt")
@@ -96,7 +97,8 @@ bool CanUpgrade(std::wstring_view path, bool directory)
       return true;
   return Equals(path, L"release-version.txt") || Equals(path, L"release-notice.txt") || Equals(path, L"track-defaults.json")
     || Equals(path, L"updater") || Equals(path, L"updater\\update_worker.ps1")
-    || Equals(path, L"updater\\update-public-key.xml")
+    || Equals(path, L"updater\\update-public-key.xml") || Equals(path, L"updater\\guild-overwrite.txt")
+    || Equals(path, L"k1p.txt") || Equals(path, L"k2p.txt")
     || Equals(path, L"使用说明.txt") || Equals(path, L"Miniz-LICENSE.txt") || Equals(path, L"qqbot\\main.py")
     || Equals(path, L"qqbot\\start.bat") || Equals(path, L"qqbot\\使用说明.txt")
     || PreserveExisting(path);
@@ -396,14 +398,28 @@ bool RestoreFiles(const fs::path &root, const fs::path &backup, const std::vecto
   return restored;
 }
 
-int InstallFiles(const fs::path &root, Staging &staging, std::vector<Entry> &entries)
+int InstallFiles(const fs::path &root, Staging &staging, std::vector<Entry> &entries,
+  const fs::path &resetUserDirectory)
 {
   const auto payload = staging.path / L"payload";
   const auto backup = staging.path / L"previous";
   std::vector<fs::path> created;
   int installed = 0;
+  const auto userBackup = staging.path / L"previous-user";
+  bool userMoved = false;
   try
   {
+    if (!resetUserDirectory.empty())
+    {
+      const auto user = root / resetUserDirectory;
+      EnsureDirectories(root, resetUserDirectory);
+      for (const auto &item : fs::recursive_directory_iterator(user))
+        if (Attributes(item.path()) & FILE_ATTRIBUTE_REPARSE_POINT)
+          Fail(L"用户参数包含重解析路径 " + item.path().native());
+      if (!MoveFileExW(user.c_str(), userBackup.c_str(), MOVEFILE_WRITE_THROUGH))
+        Fail(L"无法备份单窗口用户参数 " + user.native(), GetLastError());
+      userMoved = true;
+    }
     for (auto &entry : entries)
     {
       if (entry.directory)
@@ -436,19 +452,67 @@ int InstallFiles(const fs::path &root, Staging &staging, std::vector<Entry> &ent
   }
   catch (...)
   {
-    if (!RestoreFiles(root, backup, entries))
-    {
-      staging.keep = true;
-      Fail(L"部分文件无法恢复，备份保留在 " + backup.native());
-    }
+    const bool filesRestored = RestoreFiles(root, backup, entries);
     for (auto it = created.rbegin(); it != created.rend(); ++it)
       RemoveDirectoryW(it->c_str());
+    const bool userRestored = !userMoved || MoveFileExW(userBackup.c_str(),
+      (root / resetUserDirectory).c_str(), MOVEFILE_WRITE_THROUGH);
+    if (!filesRestored || !userRestored)
+    {
+      staging.keep = true;
+      Fail(L"部分文件无法恢复，备份保留在 " + staging.path.native());
+    }
     throw;
   }
   return installed;
 }
 
 #include "custom_slot_migration.h"
+
+constexpr auto guildOverwriteFile = L"updater\\guild-overwrite.txt";
+
+void AddGuildLabelEntries(const fs::path &root, const fs::path &payload,
+  const std::vector<fs::path> &labels, std::vector<Entry> &entries, std::vector<Entry> &extra)
+{
+  std::ifstream file(payload / guildOverwriteFile, std::ios::binary);
+  if (!file)
+    Fail(L"无法读取公会任务覆盖清单");
+  std::string line;
+  while (std::getline(file, line))
+  {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    auto path = DecodeName(line);
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    auto entry = std::find_if(entries.begin(), entries.end(), [&](const Entry &item) {
+      return !item.directory && Equals(path, item.path.native());
+    });
+    if (entry == entries.end())
+      Fail(L"公会任务覆盖文件未随包提供 " + path);
+    entry->preserve = false;
+    for (const auto &label : labels)
+    {
+      const auto relative = label / entry->path;
+      if (Attributes(root / relative) != INVALID_FILE_ATTRIBUTES)
+        extra.push_back({relative, entry->index, false, false});
+    }
+  }
+}
+
+bool ResetSingleWindowForThisUpgrade(const fs::path &root)
+{
+  if (std::string_view(FVM_RELEASE_VERSION) != "0.12.2")
+    return false;
+  const auto path = root / L"release-version.txt";
+  if (Attributes(path) == INVALID_FILE_ATTRIBUTES)
+    return true; // v0.11 及以前没有发行版本文件。
+  std::ifstream version(path);
+  unsigned major = 0, minor = 0, patch = 0;
+  char first = 0, second = 0;
+  if (!(version >> major >> first >> minor >> second >> patch) || first != '.' || second != '.')
+    return false;
+  return major == 0 && (minor < 12 || (minor == 12 && patch < 2));
+}
 
 std::wstring Install(const fs::path &package)
 {
@@ -475,11 +539,32 @@ std::wstring Install(const fs::path &package)
   Staging staging(root);
   EnsureDirectories(staging.path, L"payload");
   EnsureDirectories(staging.path, L"previous");
-  ExtractFiles(archive, staging.path / L"payload", entries);
-  const int files = InstallFiles(root, staging, entries);
+  const auto payload = staging.path / L"payload";
+  ExtractFiles(archive, payload, entries);
+  fs::path resetUserDirectory;
+  if (!full)
+  {
+    const auto labels = LegacySlotFolders(root);
+    std::vector<Entry> extra;
+    AddGuildLabelEntries(root, payload, labels, entries, extra);
+    ExtractFiles(archive, payload, extra);
+
+    if (labels.size() == 1 && ResetSingleWindowForThisUpgrade(root)
+      && IsSlotDirectory(Attributes(root / labels.front() / L"用户参数")))
+    {
+      resetUserDirectory = labels.front() / L"用户参数";
+      for (const auto &entry : entries)
+        if (entry.directory && (Equals(entry.path.native(), L"用户参数")
+          || StartsWith(entry.path.native(), L"用户参数\\")))
+          extra.push_back({labels.front() / entry.path, entry.index, true, false});
+    }
+    entries.insert(entries.end(), extra.begin(), extra.end());
+  }
+  const int files = InstallFiles(root, staging, entries, resetUserDirectory);
   const auto migration = full ? std::wstring{} : MigrateLegacySlots(root, staging.path);
-  return (full ? L"全新安装完成" : L"覆盖升级完成，已保留用户配置")
-    + L"\n\n写入 "s + std::to_wstring(files) + L" 个文件到\n" + root.native() + migration;
+  return (full ? L"全新安装完成" : L"覆盖升级完成")
+    + L"\n\n写入 "s + std::to_wstring(files) + L" 个文件到\n" + root.native() + migration
+    + (resetUserDirectory.empty() ? L"" : L"\n已重置单窗口用户参数。");
 }
 
 bool Quiet()

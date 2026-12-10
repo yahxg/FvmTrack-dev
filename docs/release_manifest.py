@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import hashlib
+import re
 import zipfile
 
 
@@ -19,6 +20,27 @@ def read_text(data):
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("gbk")
+
+
+GUILD_LIST = "预制列表/公会任务.txt"
+GUILD_PLACEHOLDER = "预制轨道/公会任务/1_生命之水.txt"
+GUILD_OVERWRITE = "updater/guild-overwrite.txt"
+
+
+def guild_overwrite_paths(read):
+    paths = {GUILD_LIST, GUILD_LIST + ".kill"}
+    for line in read_text(read(GUILD_LIST)).splitlines()[2:]:
+        if not line.strip() or "\t" in line:
+            continue
+        name = re.sub(r"^(?:\d+\|)?(?:<[^>]*>)?", "", line.strip()).replace("\\", "/")
+        if name in ("", "-", "+", "++", GUILD_PLACEHOLDER):
+            continue
+        if not re.fullmatch(r"(?:预制轨道/(?:[^/:*?\"<>|]+/)*[^/:*?\"<>|]+|k[12]p)\.txt", name):
+            raise ValueError(f"公会任务含有不支持的轨道引用：{line}")
+        if any(part in (".", "..") for part in name.split("/")):
+            raise ValueError(f"公会任务轨道越出安装目录：{line}")
+        paths.add(name)
+    return sorted(paths)
 
 
 def required_assets(read):
@@ -41,6 +63,10 @@ def required_assets(read):
     yield "updater/update_worker.ps1"
     yield "updater/update-public-key.xml"
     yield "预制列表/打卡.txt"
+    yield "k1p.txt"
+    yield "k2p.txt"
+    yield GUILD_OVERWRITE
+    yield from guild_overwrite_paths(read)
     for name in ("main.py", "config.json", "start.bat", "使用说明.txt"):
         yield "qqbot/" + name
 
@@ -136,6 +162,12 @@ def verify_archive(archive_path, staging, prefix=""):
         required = set(required_assets(read)) | set(default_standard_tracks(paths, read))
         missing = sorted(required - paths)
         invalid = sorted(name for name in paths if excluded(name))
+        forced = guild_overwrite_paths(read)
+        if read(GUILD_OVERWRITE).decode("utf-8").splitlines() != forced:
+            raise RuntimeError("公会任务覆盖清单与实际轨道引用不符")
+        for name in forced:
+            if read(name) != (staging / name).read_bytes():
+                raise RuntimeError(f"公会任务文件与打包来源不符：{name}")
         corrupted = archive.testzip()
         if missing or invalid or corrupted:
             raise RuntimeError(f"发布内容无法校验。缺少={missing} 不应发布={invalid} 损坏={corrupted}")

@@ -21,22 +21,26 @@ USER32.IsWindowVisible.argtypes = (wintypes.HWND,)
 USER32.PostMessageW.argtypes = wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
 
 
-def notice_dialog(pid):
+def find_dialog(title, pid=None):
     result = []
 
     @ENUM_WINDOWS
     def inspect(hwnd, _):
         owner = wintypes.DWORD()
         USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and USER32.IsWindowVisible(hwnd):
-            title = ctypes.create_unicode_buffer(120)
-            USER32.GetWindowTextW(hwnd, title, len(title))
-            if title.value == '更新公告':
+        if (pid is None or owner.value == pid) and USER32.IsWindowVisible(hwnd):
+            caption = ctypes.create_unicode_buffer(120)
+            USER32.GetWindowTextW(hwnd, caption, len(caption))
+            if caption.value == title:
                 result.append(hwnd)
         return True
 
     USER32.EnumWindows(inspect, 0)
     return result[0] if result else None
+
+
+def notice_dialog(pid):
+    return find_dialog('更新公告', pid)
 
 
 def confirm_notice(hwnd):

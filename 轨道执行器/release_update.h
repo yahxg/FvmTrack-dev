@@ -71,7 +71,7 @@ static bool StartWorker()
   }
 
   const fs::path ps = fs::path(system) / L"WindowsPowerShell" / L"v1.0" / L"powershell.exe";
-  std::wstring args = L"\"" + ps.wstring() + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \""
+  std::wstring args = L"\"" + ps.wstring() + L"\" -NoProfile -Sta -NonInteractive -ExecutionPolicy Bypass -File \""
     + script.wstring() + L"\" -Root \"" + root.wstring() + L"\" -Scratch \"" + scratch.wstring()
     + L"\" -OwnerPid " + std::to_wstring(GetCurrentProcessId());
   // 本机验证可使用环回 HTTP。测试源也必须使用同一发布签名。

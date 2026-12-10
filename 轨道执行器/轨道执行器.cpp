@@ -40057,6 +40057,21 @@ static bool StandardLocalPath(int list, const char *name, char (&path)[maxPath])
   return sprintf_s(path, "%s%s\\%s", g_configRoot, GetConfigFolderName(list + 1), name) >= 0;
 }
 
+static bool OpenableStandardTrack(int list, int account, char (&path)[maxPath])
+{
+  const char *name = account == 0 ? "k1p.txt" : "k2p.txt";
+  if (!StandardLocalPath(list, name, path))
+    return false;
+  if (FileExist(path))
+    return true;
+
+  char shared[maxPath] = {};
+  if (sprintf_s(shared, "%s%s", g_configRoot, name) < 0 || !FileExist(shared))
+    return false;
+  EnsureDirForFile(path);
+  return CopyFileA(shared, path, TRUE) || FileExist(path);
+}
+
 static bool CreateStandardFile(const char *path, const char *body)
 {
   if (FileExist(path))
@@ -42483,6 +42498,29 @@ void ViewOutput()
   }
 }
 // 按轨道路径格式显示文本（字多分两行）
+static const char *TrackCellText(int list, int order, int account)
+{
+  const char *name = account == 0 ? "k1p.txt" : "k2p.txt";
+  if (IsStandardEditor(list))
+    return name;
+  const auto &data = plot[list];
+  const char *text = data.advance[order].track[account];
+  if (!text[0])
+    return text;
+  for (int depth = 0; depth < data.listDepth; ++depth)
+  {
+    const auto &frame = data.listFrames[depth];
+    if (frame.standardTracks && order > frame.anchor && order <= frame.anchor + frame.rowCount)
+    {
+      char localPath[maxPath] = {};
+      if (StandardLocalPath(list, name, localPath) && _stricmp(localPath, text) == 0)
+        return name;
+      break;
+    }
+  }
+  return text;
+}
+
 void ViewTrack(const char *trackPath, int ButtonClassCode, int row, int column,
   bool isGray = false, int trackWidth = parameterWidth - 40)
 {
@@ -43272,8 +43310,7 @@ void ViewList()
         else
         {
           // 【P113c】营地配置的列表里只显示轨道文件名
-          const char *trackText = IsStandardEditor(list)
-            ? (account == 0 ? "k1p.txt" : "k2p.txt") : plot[list].advance[order].track[account];
+          const char *trackText = TrackCellText(list, order, account);
           char trackShown[maxPath] = {};
           if (IsCampConfigListPath(plot[list].advancePath) && trackText[0] != 0)
           {
@@ -52086,12 +52123,8 @@ void EditAdvance()
                   char standardTrack[maxPath] = {};
                   if (IsStandardEditor(curList))
                   {
-                    if (!StandardLocalPath(curList, account == 0 ? "k1p.txt" : "k2p.txt", standardTrack)
-                      || !FileExist(standardTrack))
-                    {
-                      PopMessage(hWndActuator, account == 0 ? "当前窗口缺少 k1p.txt。" : "当前窗口缺少 k2p.txt。");
+                    if (!OpenableStandardTrack(curList, account, standardTrack))
                       break;
-                    }
                     trackPath = standardTrack;
                   }
                   if (GetAsyncKeyState(VK_CONTROL))
@@ -53186,10 +53219,36 @@ static int TestStandardAndNestedLists()
   FILE *log = nullptr;
   if (fopen_s(&log, logPath, "w") != 0)
     return 1;
+  bool tracksCopied = true;
+  for (int account = 0; account < 2; ++account)
+  {
+    const char *name = account == 0 ? "k1p.txt" : "k2p.txt";
+    char shared[maxPath] = {}, local[maxPath] = {};
+    sprintf_s(shared, "%s%s", g_configRoot, name);
+    tracksCopied = tracksCopied && CampWriteEmptyTrack(shared)
+      && OpenableStandardTrack(list, account, local) && FileExist(local)
+      && strcmp(local, shared) != 0 && !CopyFileA(shared, local, TRUE);
+  }
+  auto &runtime = data.advance[1];
+  runtime = {};
+  runtime.type = 8;
+  runtime.deck[0] = runtime.deck[1] = 1;
+  data.listDepth = 1;
+  data.listFrames[0] = {};
+  data.listFrames[0].standardTracks = true;
+  data.listFrames[0].rowCount = 1;
+  const bool trackDisplay = SetStandardTracks(list, runtime)
+    && IsAbsolutePath(runtime.track[0]) && IsAbsolutePath(runtime.track[1])
+    && strcmp(TrackCellText(list, 1, 0), "k1p.txt") == 0
+    && strcmp(TrackCellText(list, 1, 1), "k2p.txt") == 0;
+  data.listDepth = 0;
+  const bool normalTrackDisplay = strcmp(TrackCellText(list, 1, 0), runtime.track[0]) == 0;
+  fprintf(log, "tracksCopied=%d trackDisplay=%d normalTrackDisplay=%d\n", tracksCopied, trackDisplay, normalTrackDisplay);
   fprintf(log, "nested=%d crossRuns=%d resumed=%d zone=%d cleanup=%d cutoff=%d recursion=%d initial=%d warrior=%d batch=%d manual=%d isolated=%d detection=%d\n",
     nested, crossRuns, afterRuns, zone, cleanup, cutoff, recursive, initial, warrior, batch, manual, isolation, detected);
   fclose(log);
-  return nested && cleanup && cutoff && recursive && initial && warrior && batch && manual && isolation && detected ? 0 : 1;
+  return nested && cleanup && cutoff && recursive && initial && warrior && batch && manual && isolation && detected
+    && tracksCopied && trackDisplay && normalTrackDisplay ? 0 : 1;
 }
 
 static int TestStandardEditorNavigation()

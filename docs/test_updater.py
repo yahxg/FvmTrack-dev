@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from test_update_notice import confirm_notice, notice_dialog
+from test_update_notice import USER32, confirm_notice, find_dialog, notice_dialog
 
 
 ACTUATOR = '轨道执行器.exe'
@@ -22,6 +22,18 @@ HIDDEN = subprocess.CREATE_NO_WINDOW
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith('-update.exe'):
+            self.server.package_requests += 1
+        super().do_GET()
+
+    def copyfile(self, source, output):
+        if not self.path.endswith('-update.exe'):
+            return super().copyfile(source, output)
+        while chunk := source.read(65536):
+            output.write(chunk)
+            time.sleep(0.015)
+
     def log_message(self, *_):
         pass
 
@@ -51,7 +63,14 @@ def fixture(parent, package):
     shutil.copyfile(image, legacy / '旧图_5.png')
     (legacy / '归属.txt').write_bytes('旧图\t1,2\n'.encode('gbk'))
     (root / '2' / '用户参数').mkdir(parents=True)
-    track = next((root / '预制轨道').rglob('*.txt'))
+    forced = (root / 'updater' / 'guild-overwrite.txt').read_text(encoding='utf-8').splitlines()
+    track = next(p for p in (root / '预制轨道').rglob('*.txt')
+                 if p.relative_to(root).as_posix() not in forced)
+    for rel in (Path('预制列表/公会任务.txt'), Path('预制轨道/通用轨道/15雷城/5音乐夜.txt')):
+        for parent in (root, root / '2'):
+            old = parent / rel
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_bytes(b'old guild file')
     track.write_bytes(track.read_bytes() + b'\r\n# local edit\r\n')
     return root, {p.relative_to(root): p.read_bytes() for p in (personal, track)}
 
@@ -111,6 +130,7 @@ def main(release):
         env = dict(os.environ, TEMP=str(runtime), TMP=str(runtime), LOCALAPPDATA=str(runtime))
         handler = functools.partial(QuietHandler, directory=web)
         with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+            server.package_requests = 0
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             env['FVM_UPDATE_TEST_PORT'] = str(server.server_port)
@@ -128,11 +148,32 @@ def main(release):
                 (latest / 'update.sig').write_bytes(signature)
                 child = start(root, env)
                 try:
+                    wait_for(lambda: find_dialog('发现新版本'), '询问是否下载新版')
+                    assert server.package_requests == 0
+                    assert USER32.PostMessageW(find_dialog('发现新版本'), 0x0111, 7, 0)  # IDNO
+                    wait_for(lambda: not find_dialog('发现新版本'), '关闭未同意的更新确认')
+                    time.sleep(0.5)
+                    assert server.package_requests == 0 and child.poll() is None and root.is_dir()
+                finally:
+                    stop_child(child)
+                print('拒绝时未下载更新包，也未关闭执行器', flush=True)
+
+                child = start(root, env)
+                try:
+                    wait_for(lambda: find_dialog('发现新版本'), '重新启动时询问是否下载新版')
+                    assert server.package_requests == 0
+                    assert USER32.PostMessageW(find_dialog('发现新版本'), 0x0111, 6, 0)  # IDYES
+                    wait_for(lambda: find_dialog(f'正在下载 v{version}'), '显示下载进度窗口')
                     wait_for(lambda: target.is_dir() and 'Installed v' in log.read_text(encoding='utf-8-sig'),
                              '自动下载、升级及新版启动确认', timeout=70)
                     assert child.wait(timeout=10) == 0 and not root.exists()
                     assert (target / 'release-version.txt').read_text(encoding='ascii').strip() == version
                     assert all((target / p).read_bytes() == value for p, value in preserved.items())
+                    from zipfile import ZipFile
+                    with ZipFile(package) as archive:
+                        for rel in ('预制列表/公会任务.txt', '预制轨道/通用轨道/15雷城/5音乐夜.txt'):
+                            assert (target / rel).read_bytes() == archive.read(rel)
+                            assert (target / '2' / rel).read_bytes() == archive.read(rel)
                     legacy = Path('用户参数/自定卡槽/旧图_5.png')
                     source = (target / '附加程序/图片/卡槽/木塞子.png').read_bytes()
                     assert not (target / legacy).exists()

@@ -156,6 +156,8 @@ def assemble_release(staging):
         (staging / '用户参数' / folder).mkdir(parents=True, exist_ok=True)
     ensure_screenshot_folders()
     write_default_files()
+    for name in ("k1p.txt", "k2p.txt"):
+        shutil.copyfile(Path(ROOT, "轨道执行器", name), staging / name)
     (staging / 'release-version.txt').write_text(VERSION + '\n', encoding='ascii')
     notice = Path(ROOT, 'docs', 'release_notice.txt').read_text(encoding='utf-8-sig').strip()
     (staging / 'release-notice.txt').write_text(f'轨道修改版 v{VERSION}\n\n{notice}\n', encoding='utf-8')
@@ -168,6 +170,8 @@ def assemble_release(staging):
         json.dumps(defaults, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     updater = staging / 'updater'
     updater.mkdir()
+    forced = release_manifest.guild_overwrite_paths(lambda name: (staging / name).read_bytes())
+    (staging / release_manifest.GUILD_OVERWRITE).write_text("\n".join(forced) + "\n", encoding="utf-8")
     for file in ('update_worker.ps1', 'update-public-key.xml'):
         shutil.copyfile(Path(ROOT, 'docs', file), updater / file)
     (staging / '使用说明.txt').write_bytes(README.encode('utf-8-sig'))
@@ -179,7 +183,9 @@ README = (
     '【安装 / 更新】\r\n'
     f'  安装包 = {INSTALLER}，放进目标文件夹双击即可：\r\n'
     '    · 空文件夹        -> 整体展开（全新安装）\r\n'
-    '    · 已有轨道文件夹  -> 更新程序及公共资源，保留现有标签、用户数据、打卡列表和 QQ 配置。\r\n'
+    '    · 已有轨道文件夹  -> 覆盖更新公会任务列表及其引用的随包轨道，标签中的同路径副本也会更新。\r\n'
+    '    · v0.12.2 跨版本覆盖只有一个标签的安装时，重置该标签的用户参数，其他列表和公共设置保留。\r\n'
+    '    · v0.12.2 起检测到新版后弹窗确认，确认才下载，下载时显示进度。\r\n'
     '  自动带卡一次扫描标签图和公共图，标签图无匹配时才用公共图。\r\n'
     '  综合截图工具的自定卡槽弹窗可勾选多个标签。旧图库归属在覆盖升级时迁移。\r\n'
     '  标准版循环跨服的 2P 轨道格打开高级列表的循环与条件。卡组数字可双击输入。\r\n'

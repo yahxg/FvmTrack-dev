@@ -112,6 +112,28 @@ def main():
         verify_upgrade(target, archive, protected)
         print(f"覆盖升级通过，{len(protected)} 项用户文件保持原样", flush=True)
 
+        (target / "release-version.txt").write_text("0.12.1\n", encoding="ascii")
+        private = target / "1/用户参数"
+        (private / "旧配置.txt").write_bytes(b"old settings")
+        guild_list = "预制列表/公会任务.txt"
+        guild_track = "预制轨道/通用轨道/15雷城/5音乐夜.txt"
+        for rel in (guild_list, guild_track):
+            path = target / "1" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"old guild data")
+        run(target)
+        assert (private / "文本").is_dir() and not (private / "旧配置.txt").exists()
+        assert not (private / "文本/账号参数.txt").exists()
+        assert all((target / rel).read_bytes() == data for rel, data in protected.items()
+                   if not rel.startswith("1/用户参数/"))
+        for rel in (guild_list, guild_track):
+            assert (target / rel).read_bytes() == archive.read(rel)
+            assert (target / "1" / rel).read_bytes() == archive.read(rel)
+        (private / "同版配置.txt").write_bytes(b"same-version settings")
+        run(target)
+        assert (private / "同版配置.txt").read_bytes() == b"same-version settings"
+        print("跨版本重置单窗口用户参数，覆盖标签公会文件，同版重装保留配置", flush=True)
+
 
 if __name__ == "__main__":
     main()
