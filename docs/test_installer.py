@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 
 
-from package import INSTALLER
+from package import INSTALLER, VERSION
 
 PACKAGE = Path(__file__).resolve().parents[1] / "dist" / INSTALLER
 RUN_LOG = "安装错误.log"
@@ -122,17 +122,23 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"old guild data")
         run(target)
-        assert (private / "文本").is_dir() and not (private / "旧配置.txt").exists()
-        assert not (private / "文本/账号参数.txt").exists()
+        reset_single_window = VERSION == "0.12.2"
+        assert (private / "文本").is_dir()
+        if reset_single_window:
+            assert not (private / "旧配置.txt").exists()
+            assert not (private / "文本/账号参数.txt").exists()
+        else:
+            assert (private / "旧配置.txt").read_bytes() == b"old settings"
         assert all((target / rel).read_bytes() == data for rel, data in protected.items()
-                   if not rel.startswith("1/用户参数/"))
+                   if not reset_single_window or not rel.startswith("1/用户参数/"))
         for rel in (guild_list, guild_track):
             assert (target / rel).read_bytes() == archive.read(rel)
             assert (target / "1" / rel).read_bytes() == archive.read(rel)
         (private / "同版配置.txt").write_bytes(b"same-version settings")
         run(target)
         assert (private / "同版配置.txt").read_bytes() == b"same-version settings"
-        print("跨版本重置单窗口用户参数，覆盖标签公会文件，同版重装保留配置", flush=True)
+        profile_result = "重置" if reset_single_window else "保留"
+        print(f"跨版本{profile_result}单窗口用户参数，覆盖标签公会文件，同版重装保留配置", flush=True)
 
 
 if __name__ == "__main__":

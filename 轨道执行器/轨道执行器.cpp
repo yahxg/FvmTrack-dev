@@ -35242,7 +35242,7 @@ void BanSlot(int task, int account, int order, bool banned)
     CheckSleep(task, 100);
   }
 }
-// 新版卡组页：页码 0～2，选中列 0～5。旧房间界面返回 -1。
+// 新版卡组页：页码 0～2，选中列 0～5，未选中时列为 -1。旧房间界面返回 -1。
 int ReadDeckPage(int task, int &selected)
 {
   selected = -1;
@@ -35253,10 +35253,7 @@ int ReadDeckPage(int task, int &selected)
     if (work[task].map[128][454 + column * deckWidth] == 0x63b4f2)
       selected = column;
 
-  if (selected == -1)
-    return -2;
-
-  // 每页核对两处数字。选中页签会显示软盘，文字也会横移。
+  // 页码和选中列独立判断。选中页签会显示软盘，文字也会横移。
   const char *labels[2][2] = { {"卡组页卡片组8", "卡组页卡片组9"}, {"卡组页卡片组14", "卡组页卡片组15"} };
   for (int page = 0; page < 2; page++)
     if ((selected == 1 || FindPictureInMapTolerance(task, labels[page][0], 8))
@@ -35277,6 +35274,19 @@ bool WaitForDeck(int task, int account, int page, int column)
       return true;
   }
   return false;
+}
+
+template <typename ClickColumn, typename WaitForSelection, typename ReadSelection>
+static bool ConfirmRoomDeckClick(int column, ClickColumn click, WaitForSelection wait, ReadSelection read)
+{
+  if (click(column) && wait(column))
+    return true;
+
+  // 重新截图，防止画面刚恢复、房间已变或已切页时再次点击。
+  int selected = -1;
+  if (!read(selected))
+    return false;
+  return selected == column || (click(column) && wait(column));
 }
 
 bool SelectRoomDeck(int task, int account, int deck)
@@ -35317,17 +35327,21 @@ bool SelectRoomDeck(int task, int account, int deck)
     ReadDeckPage(task, selected);
   }
 
+  const auto chooseColumn = [&](int target) {
+    return ConfirmRoomDeckClick(target,
+      [&](int next) { return Click(task, account, deckLabelX + next * deckWidth, deckY); },
+      [&](int next) { return WaitForDeck(task, account, page, next); },
+      [&](int &latest) { return UpdateMapOnce(task, account) && ReadDeckPage(task, latest) == page; });
+  };
+
   // 普通刷图保留先选 1 号再选目标组的行为，重新载入 2～6 号卡组。
-  if (page == 0 && column > 0 && selected != 0 && !IsSkillMode(task))
+  if (page == 0 && column > 0 && selected > 0 && !IsSkillMode(task))
   {
-    if (!Click(task, account, deckLabelX, deckY) || !WaitForDeck(task, account, page, 0))
+    if (!chooseColumn(0))
       return false;
     selected = 0;
   }
-  if (selected == column)
-    return true;
-  return Click(task, account, deckLabelX + column * deckWidth, deckY)
-    && WaitForDeck(task, account, page, column);
+  return selected == column || chooseColumn(column);
 }
 
 // 选择卡组，并根据ban卡列表取消携带某些卡组
@@ -54142,8 +54156,57 @@ static int TestDeckAndCandidateRules()
   return privatePriority && range && exchanged && locked ? 0 : 1;
 }
 
+static int TestRoomDeckSelection(const char *imagePath)
+{
+  wchar_t widePath[maxPath] = {};
+  AnsiToUtf16(imagePath, widePath);
+  Gdiplus::Bitmap image(widePath);
+  if (image.GetWidth() != gameWidth || image.GetHeight() != gameHeight)
+    return 1;
+  LoadPicture();
+  auto &frame = work[0].map;
+  BitmapToColor(imagePath, frame);
+  int selected = -1;
+  const bool unselected = ReadDeckPage(0, selected) == 0 && selected == -1;
+
+  COLORREF &marker = frame[128][454];
+  const COLORREF original = marker;
+  const auto simulate = [&](int confirmAt, bool stillOnPage, bool late, int expectedClicks, bool expectedResult) {
+    int clicks = 0, waits = 0;
+    marker = original;
+    const bool result = ConfirmRoomDeckClick(0,
+      [&](int column) { ++clicks; return column == 0; },
+      [&](int column) {
+        if (++waits == confirmAt)
+          marker = 0x63b4f2;
+        int current = -1;
+        return ReadDeckPage(0, current) == 0 && current == column;
+      },
+      [&](int &current) {
+        if (late)
+          marker = 0x63b4f2;
+        return stillOnPage && ReadDeckPage(0, current) == 0;
+      });
+    return result == expectedResult && clicks == expectedClicks && waits == clicks;
+  };
+  const bool first = simulate(1, true, false, 1, true);
+  const bool retry = simulate(2, true, false, 2, true);
+  const bool timeout = simulate(0, true, false, 2, false);
+  const bool changed = simulate(0, false, false, 1, false);
+  const bool late = simulate(0, true, true, 1, true);
+  FILE *log = nullptr;
+  if (fopen_s(&log, "room-deck-test.log", "w") != 0)
+    return 1;
+  fprintf(log, "unselected=%d first=%d retry=%d timeout=%d pageChanged=%d late=%d\n",
+    unselected, first, retry, timeout, changed, late);
+  fclose(log);
+  return unselected && first && retry && timeout && changed && late ? 0 : 1;
+}
+
 int main(int argc, char *argv[])
 {
+  if (argc == 3 && strcmp(argv[1], "--room-deck-test") == 0)
+    return TestRoomDeckSelection(argv[2]);
   if (argc == 2 && strcmp(argv[1], "--deck-candidate-test") == 0)
     return TestDeckAndCandidateRules();
   if (argc == 3 && strcmp(argv[1], "--track-version-test") == 0)
